@@ -140,3 +140,7 @@ scripts/test.sh    # needs Python 3; about 30 seconds
 # Compares Xito's answers with the real Starlette's. Needs uv; run it after test.sh.
 uv run --no-project --with starlette==1.11.2 --with uvicorn tests/starlette_compat.py
 ```
+
+## License
+
+Xito is open-source software under the [MIT license](LICENSE).
