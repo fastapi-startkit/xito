@@ -1,5 +1,6 @@
 """End-to-end tests: real sockets against servers built by scripts/test.sh."""
 import os
+import json
 import pathlib
 import signal
 import socket
@@ -307,7 +308,7 @@ class HostileClients(unittest.TestCase):
                 self.assertIn(b"CancelledError", self.proc.communicate()[1])
 
     def test_request_cannot_forge_log_lines(self):
-        self.launch("server")
+        self.launch("app_fixture")
         with connect(self.port) as s, s.makefile("rb") as f:
             s.sendall(b"GET /items/1%0AFAKE HTTP/1.1\r\nHost: x\r\n\r\n")
             self.assertEqual(read_response(f)[0], 500)
@@ -317,12 +318,10 @@ class HostileClients(unittest.TestCase):
         self.assertNotIn(b"\nFAKE", log)
 
 
-class ExampleApp(unittest.TestCase):
-    """server.py, the example in the README."""
-
+class SmallApp(unittest.TestCase):
     def setUp(self):
         self.port = free_port()
-        self.proc = start([ROOT / "build/server", str(self.port)], self.port)
+        self.proc = start([ROOT / "build/app_fixture", str(self.port)], self.port)
 
     def tearDown(self):
         stop(self.proc)
@@ -359,6 +358,42 @@ class ExampleApp(unittest.TestCase):
     def test_ctrl_c(self):
         self.proc.send_signal(signal.SIGINT)
         self.proc.wait(timeout=1)
+
+
+class TodoExample(unittest.TestCase):
+    """examples/todo.py"""
+
+    def setUp(self):
+        self.port = free_port()
+        self.proc = start([ROOT / "build/todo", str(self.port)], self.port)
+        self.addCleanup(stop, self.proc)
+
+    def call(self, method, path, body=b""):
+        with connect(self.port) as s, s.makefile("rb") as f:
+            s.sendall(f"{method} {path} HTTP/1.1\r\nHost: x\r\n"
+                      f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+            status, headers, body = read_response(f)
+            return status, json.loads(body) if "json" in headers.get("content-type", "") else body
+
+    def test_life_of_a_todo(self):
+        milk = {"id": 1, "title": "Buy milk", "done": False}
+        tea = {"id": 2, "title": "चिया", "done": False}
+        self.assertEqual(self.call("GET", "/todos"), (200, []))
+        self.assertEqual(self.call("POST", "/todos", b'{"title":"Buy milk"}'), (201, milk))
+        self.assertEqual(self.call("POST", "/todos", '{"title":"चिया"}'.encode()), (201, tea))
+        milk["done"] = True
+        self.assertEqual(self.call("POST", "/todos/1/done"), (200, milk))
+        self.assertEqual(self.call("GET", "/todos/1"), (200, milk))
+        self.assertEqual(self.call("GET", "/todos"), (200, [milk, tea]))
+        self.assertEqual(self.call("DELETE", "/todos/1"), (204, b""))
+        self.assertEqual(self.call("GET", "/todos"), (200, [tea]))
+
+    def test_mistakes(self):
+        for path in ("/todos/9", "/todos/x", "/todos/" + "9" * 30):
+            self.assertEqual(self.call("GET", path)[0], 404, path)
+        for body in (b"", b"nope", b"[1]", b"{}", b'{"title":5}'):
+            self.assertEqual(self.call("POST", "/todos", body)[0], 400, body)
+        self.assertEqual(self.call("PUT", "/todos")[0], 405)
 
 
 class Workers(unittest.TestCase):

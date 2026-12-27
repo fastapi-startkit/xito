@@ -104,7 +104,7 @@ def test_decoding():
     assert percent_decode("caf%C3%A9") == "caf\u00e9"
     assert percent_decode("%ff") == "\ufffd"
     q = parse_query("a=1&b=x+y&a=2&c=&d&=e&f=%26%3D")
-    assert q["a"] == "2" and q["b"] == "x y" and q["c"] == "" and q["d"] == "" and q["f"] == "&="
+    assert q == [("a", "1"), ("b", "x y"), ("a", "2"), ("c", ""), ("d", ""), ("", "e"), ("f", "&=")]
     assert len(parse_query("")) == 0
 
 def test_headers_mutation():

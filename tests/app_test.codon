@@ -1,6 +1,11 @@
 import asyncio
-from ..xito import (Xito, Route, Middleware, Request, Response, JSONResponse,
-                          PlainTextResponse, HTTPException, JSON)
+from ..xito import JSON
+from ..xito.applications import Xito
+from ..xito.exceptions import HTTPException
+from ..xito.middleware import Middleware
+from ..xito.requests import Request
+from ..xito.responses import JSONResponse, PlainTextResponse, Response
+from ..xito.routing import Route
 from ..xito.parser import parse
 
 log: List[str] = []
@@ -47,6 +52,7 @@ app = Xito(routes=[
     Route("/items/special", special),
     Route("/items/{id}", show_id),
     Route("/items/late", special),
+    Route("/n/{id:int}", show_id),
     Route("/two/{a}/x/{b}", two),
     Route("/forbidden", forbidden),
     Route("/broken", broken),
@@ -59,16 +65,19 @@ app = Xito(routes=[
 
 async def check(r: Request, status: int, body: str):
     got = await app.handle(r)
-    assert got.status_code == status and got.body == body.encode(), f"{r.method} {r.path}: {got.status_code} {got.body}"
+    assert got.status_code == status and got.body == body.encode(), f"{r.method} {r.url.path}: {got.status_code} {got.body}"
 
 async def test_routing():
     await check(request("GET", "/items/42"), 200, "id=42")
     await check(request("GET", "/items/special"), 200, "special")
     await check(request("GET", "/items/late"), 200, "id=late")
     await check(request("GET", "/items/"), 404, "Not Found")
+    await check(request("GET", "/n/7"), 200, "id=7")
+    await check(request("GET", "/n/x"), 404, "Not Found")
     await check(request("GET", "/items/1/2"), 404, "Not Found")
     await check(request("GET", "/items"), 404, "Not Found")
-    await check(request("GET", "/items/a%2Fb"), 200, "id=a/b")
+    # Like Starlette, routes see the decoded path
+    await check(request("GET", "/items/a%2Fb"), 404, "Not Found")
     await check(request("GET", "/items/a%20b"), 200, "id=a b")
     await check(request("GET", "/two/1/x/2"), 200, "1,2")
     await check(request("GET", "/two/1/y/2"), 404, "Not Found")
@@ -85,6 +94,24 @@ async def test_methods():
 async def test_errors():
     await check(request("GET", "/forbidden"), 403, "no")
     await check(request("GET", "/broken"), 500, "Internal Server Error")
+
+async def test_redirect_slashes():
+    r = await app.handle(request("GET", "/n/7/?a=b"))
+    assert r.status_code == 307 and r.headers["location"] == "http://x/n/7?a=b", str(r.headers.items())
+    # Without a usable Host, the redirect must still stay on this server
+    for host in ["", "Host: a/b\r\n"]:
+        r = await app.handle(make(f"GET //evil.example/ HTTP/1.0\r\n{host}\r\n"))
+        assert r.status_code == 404
+        a = Xito(routes=[Route("/{rest:path}/", special)])
+        r = await a.handle(make(f"GET //evil.example HTTP/1.0\r\n{host}\r\n"))
+        assert r.headers["location"] == "/%2Fevil.example/", r.headers["location"]
+    a = Xito(routes=[Route("/a", special)])
+    a.router.redirect_slashes = False
+    assert (await a.handle(request("GET", "/a/"))).status_code == 404
+
+async def test_debug():
+    r = await Xito(debug=True, routes=[Route("/", broken)]).handle(request("GET", "/"))
+    assert r.status_code == 500 and r.body == b"ValueError: secret", str(r.body)
 
 async def test_json():
     await check(request("POST", "/json", '{"n": 1}'), 200, '{"n":2}')
@@ -107,7 +134,7 @@ async def outer(request, call_next):
 
 async def inner(request, call_next):
     log.append("inner-before")
-    if request.path == "/blocked":
+    if request.url.path == "/blocked":
         return PlainTextResponse("blocked", 401)
     r = await call_next(request)
     log.append("inner-after")
@@ -140,8 +167,18 @@ def test_header_values():
     r.headers.append("set-cookie", "b=2")
     assert r.headers.getlist("Set-Cookie") == ["a=1", "b=2"]
 
+def test_cookie_values():
+    r = Response("x")
+    for key, value in [("a b", "1"), ("a;b", "1"), ("", "1"), ("a", "x\r\ny"), ("a", "\u20ac")]:
+        failed = False
+        try:
+            r.set_cookie(key, value)
+        except ValueError:
+            failed = True
+        assert failed, repr(key) + repr(value)
+
 def test_bad_routes():
-    for path in ["items", "/{id:int}", "/a{id}", "/{id}/{id}", "/{}"]:
+    for path in ["items", "/{id:nope}", "/{id: int}", "/{id}/{id}", "/{}", "/{a", "/a}"]:
         failed = False
         try:
             Route(path, special)
@@ -153,11 +190,14 @@ async def main():
     await test_routing()
     await test_methods()
     await test_errors()
+    await test_redirect_slashes()
+    await test_debug()
     await test_json()
     await test_query()
     await test_middleware()
 
 test_header_values()
+test_cookie_values()
 test_bad_routes()
 asyncio.run(main())
 print("app_test ok")
