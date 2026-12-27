@@ -1,42 +1,19 @@
-# Runs Codon's asyncio event loop on top of kqueue.
+# Runs Codon's asyncio event loop together with socket events.
 #
 # This is the only module that touches private asyncio internals.
 import asyncio
+import internal.static as static
 from asyncio import EventLoop, Future, _EnterLoop
-from internal.types.error import _errno
-from .sockets import EINTR, os_error, close_fd
-from C import kqueue() -> i32 as _c_kqueue
-from C import kevent(i32, cobj, i32, cobj, i32, cobj) -> i32 as _c_kevent
+if static.platform() == "darwin":
+    from .kqueue import Poller
+else:
+    from .epoll import Poller
 
-@tuple
-class KEvent:  # struct kevent, 32 bytes
-    ident: u64
-    filter: i16
-    flags: u16
-    fflags: u32
-    data: i64
-    udata: cobj
-
-@tuple
-class TimeSpec:
-    sec: int
-    nsec: int
-
-_EVFILT_READ: Literal[int] = -1
-_EVFILT_WRITE: Literal[int] = -2
-_EV_ADD_ONESHOT: Literal[int] = 0x0011
-
-_MAX_CHANGES: Literal[int] = 256
-# Larger than _MAX_CHANGES, so the kernel can always report per-change errors.
-_MAX_EVENTS: Literal[int] = 1024
 _STEPS_PER_POLL: Literal[int] = 64
 
 class IOLoop:
     loop: EventLoop
-    _kq: int
-    _changes: Ptr[KEvent]
-    _num_changes: int
-    _events: Ptr[KEvent]
+    _poller: Poller
     # The kernel's references are invisible to the garbage collector, so these
     # dictionaries are what keep waiting tasks alive.
     _readers: Dict[int, Future[bool]]
@@ -44,36 +21,29 @@ class IOLoop:
 
     def __init__(self):
         self.loop = asyncio.new_event_loop()
-        self._kq = int(_c_kqueue())
-        if self._kq < 0:
-            raise os_error(_errno(), "kqueue")
-        self._changes = Ptr[KEvent](_MAX_CHANGES)
-        self._num_changes = 0
-        self._events = Ptr[KEvent](_MAX_EVENTS)
+        self._poller = Poller()
         self._readers = {}
         self._writers = {}
 
     def create_task(self, coro):
         return self.loop.create_task(coro)
 
-    def _watch(self, fd: int, filt: int):
-        if self._num_changes == _MAX_CHANGES:
+    def _watch(self, fd: int, read: bool, write: bool):
+        if self._poller.full():
             self._poll(0.0)
-        self._changes[self._num_changes] = KEvent(
-            u64(fd), i16(filt), u16(_EV_ADD_ONESHOT), u32(0), 0, cobj())
-        self._num_changes += 1
+        self._poller.watch(fd, read, write)
 
     def wait_readable(self, fd: int) -> Future[bool]:
         """Completes with True when ready, or False if `fd` is forgotten."""
+        self._watch(fd, True, fd in self._writers)
         future = Future[bool](loop=self.loop)
         self._readers[fd] = future
-        self._watch(fd, _EVFILT_READ)
         return future
 
     def wait_writable(self, fd: int) -> Future[bool]:
+        self._watch(fd, fd in self._readers, True)
         future = Future[bool](loop=self.loop)
         self._writers[fd] = future
-        self._watch(fd, _EVFILT_WRITE)
         return future
 
     def _complete(self, waiting: Dict[int, Future[bool]], fd: int, ready: bool):
@@ -87,27 +57,12 @@ class IOLoop:
 
     def _poll(self, timeout: float):
         """Waits for socket events; a negative timeout waits indefinitely."""
-        spec = TimeSpec(0, 0)
-        spec_ptr = cobj()
-        if timeout >= 0.0:
-            whole = int(timeout)
-            spec = TimeSpec(whole, int((timeout - whole) * 1e9))
-            spec_ptr = __ptr__(spec).as_byte()
-        n = int(_c_kevent(i32(self._kq), self._changes.as_byte(), i32(self._num_changes),
-                          self._events.as_byte(), i32(_MAX_EVENTS), spec_ptr))
-        if n < 0:
-            code = _errno()
-            # The kernel applies every change before it can be interrupted.
-            if code != EINTR:
-                raise os_error(code, "kevent")
-        self._num_changes = 0
-        for i in range(n):
-            event = self._events[i]
-            # Errors also count as ready: the next socket call reports them.
-            if int(event.filter) == _EVFILT_READ:
-                self._complete(self._readers, int(event.ident), True)
-            else:
-                self._complete(self._writers, int(event.ident), True)
+        for i in range(self._poller.poll(timeout)):
+            fd, readable, writable = self._poller.event(i)
+            if readable:
+                self._complete(self._readers, fd, True)
+            if writable:
+                self._complete(self._writers, fd, True)
 
     def _has_work(self) -> bool:
         loop = self.loop

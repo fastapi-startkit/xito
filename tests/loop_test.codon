@@ -64,6 +64,58 @@ async def test_forget_wakes_waiter(io: IOLoop):
     assert (await t) == "forgotten"
     close_fd(a); close_fd(b)
 
+async def wait_both(io: IOLoop, fd: int, log: List[str], write: bool):
+    if write:
+        ready = await io.wait_writable(fd)
+        log.append(f"write {ready}")
+    else:
+        ready = await io.wait_readable(fd)
+        log.append(f"read {ready}")
+
+def fill(fd: int):
+    buf = Ptr[byte](65536)
+    while send_nb(fd, buf, 65536) != WOULD_BLOCK:
+        pass
+
+def drain(fd: int):
+    buf = Ptr[byte](65536)
+    while recv_nb(fd, buf, 65536) > 0:
+        pass
+
+async def test_read_and_write_on_one_socket(io: IOLoop):
+    """Whichever is ready first must not lose the other."""
+    for write_first in (False, True):
+        for write_ready_first in (False, True):
+            a, b = socket_pair()
+            fill(a)
+            log = List[str]()
+            io.create_task(wait_both(io, a, log, write_first))
+            await asyncio.sleep(0.01)
+            io.create_task(wait_both(io, a, log, not write_first))
+            await asyncio.sleep(0.01)
+            assert log == [], str(log)
+            for write in (write_ready_first, not write_ready_first):
+                if write:
+                    drain(b)
+                else:
+                    send_nb(b, b"x"._ptr, 1)
+                await asyncio.sleep(0.01)
+                assert log.pop() == ("write True" if write else "read True")
+                assert log == [], str(log)
+            close_fd(a); close_fd(b)
+
+async def test_closed_peer_wakes_both(io: IOLoop):
+    a, b = socket_pair()
+    fill(a)
+    log = List[str]()
+    io.create_task(wait_both(io, a, log, True))
+    io.create_task(wait_both(io, a, log, False))
+    await asyncio.sleep(0.01)
+    close_fd(b)
+    await asyncio.sleep(0.01)
+    assert sorted(log) == ["read True", "write True"], str(log)
+    close_fd(a)
+
 class Count:
     n: int
     def __init__(self):
@@ -97,6 +149,8 @@ async def main(io: IOLoop):
     await test_timer_while_idle(io)
     await test_busy_does_not_starve(io)
     await test_forget_wakes_waiter(io)
+    await test_read_and_write_on_one_socket(io)
+    await test_closed_peer_wakes_both(io)
     await test_gc(io)
     print("loop_test ok")
 

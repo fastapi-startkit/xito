@@ -4,9 +4,11 @@
 
 In our benchmark (small JSON responses on an Apple M3 Pro, December 2026) it served 3.5 to 4 times as many requests per second as Starlette on Uvicorn, using one core each. Axum (Rust, on Tokio) was faster still: this framework reached 78 to 93% of its throughput. It can also [use every CPU core](#using-every-cpu-core).
 
-It runs only on Macs with Apple silicon.
+It runs on Macs with Apple silicon, and on Linux (x86_64 and arm64).
 
 ## Quick start
+
+On Linux, first install a C++ compiler and zlib. On Debian or Ubuntu: `sudo apt install curl g++ zlib1g-dev`.
 
 ```bash
 scripts/setup.sh        # downloads Codon 0.20.9 into .codon/
@@ -24,6 +26,8 @@ curl http://127.0.0.1:8000/todos                              # [{"id":1,"title"
 ```
 
 The full code is in [examples/todo.py](examples/todo.py).
+
+The program loads libraries from `.codon/lib`, by the full path it had when you built it. To run it on another machine or in a container, copy that folder to the same path.
 
 ## Writing an app
 
@@ -72,6 +76,7 @@ app.run(port=8000, workers=0)   # one worker per core, or give a number
 The default is one worker. Each worker is a separate process running your whole program, and they share incoming connections. If one crashes, it is restarted after a second. They all stop when the main process does.
 
 - Workers do not share memory. A counter, cache or session kept in a variable will differ between them, so keep shared data in a database or similar.
+- In a container, `workers=0` counts all of the machine's cores, even if the container may use fewer. Give a number there.
 - Code before `app.run()` runs once in the main process and once in every worker.
 
 ## Moving from Starlette
@@ -125,7 +130,7 @@ Times are approximate, since they are checked once a second.
 | Idle keep-alive connection | 5 s | closed |
 | Client not reading its response | 30 s | closed |
 
-Not supported: Linux, chunked request bodies, TLS, HTTP/2, and FastAPI-style validation.
+Not supported: chunked request bodies, TLS, HTTP/2, and FastAPI-style validation.
 
 ## Tests
 

@@ -6,6 +6,7 @@ import signal
 import socket
 import struct
 import subprocess
+import sys
 import threading
 import time
 import unittest
@@ -222,6 +223,10 @@ class Connections(unittest.TestCase):
             time.sleep(0.3)
 
             def cpu():
+                if sys.platform == "linux":  # where ps only shows whole seconds
+                    stat = pathlib.Path(f"/proc/{proc.pid}/stat").read_text()
+                    ticks = stat.rsplit(")", 1)[1].split()[11:13]
+                    return sum(map(int, ticks)) / os.sysconf("SC_CLK_TCK")
                 out = subprocess.check_output(["ps", "-o", "time=", "-p", str(proc.pid)], text=True)
                 minutes, seconds = out.strip().rsplit(":", 1)
                 return float(minutes.split(":")[-1]) * 60 + float(seconds)
@@ -427,6 +432,20 @@ class Workers(unittest.TestCase):
         seen = set()
         self.wait_for(lambda: seen.update(self.pids()) or len(seen) == 3)
         self.assertNotIn(self.proc.pid, seen)
+
+    def test_workers_get_long_arguments(self):
+        port = free_port()
+        self.proc = start([ROOT / "build/workers_fixture", str(port), "2", "x" * 10000, "", "é"], port)
+        self.addCleanup(self.proc.communicate)
+        self.addCleanup(self.proc.kill)
+        self.port = port
+        workers = self.pids(20)
+        self.assertNotIn(self.proc.pid, workers)
+        if sys.platform == "linux":
+            def arguments(pid):
+                return pathlib.Path(f"/proc/{pid}/cmdline").read_bytes()
+            for pid in workers:
+                self.assertEqual(arguments(pid), arguments(self.proc.pid))
 
     def test_zero_means_one_per_core(self):
         self.launch(0)
