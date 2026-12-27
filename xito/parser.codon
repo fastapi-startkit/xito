@@ -31,9 +31,12 @@ def _text(p: Ptr[u8], n: int) -> str:
             return bytes(p, n).decode("latin-1")
     return str(p, n)
 
+def is_token(s: str) -> bool:
+    return len(s) > 0 and all(ord(c) < 128 and _TOKEN[ord(c)] for c in s)
+
 def _check_header(name: str, value: str):
     """Rejects anything that could change the structure of the message."""
-    if len(name) == 0 or not all(ord(c) < 128 and _TOKEN[ord(c)] for c in name):
+    if not is_token(name):
         raise ValueError(f"invalid header name: {repr(name)}")
     for c in value:
         code = ord(c)
@@ -53,7 +56,12 @@ class Headers:
         self._names.append(lower_name)
         self._values.append(value)
 
-    def get(self, name: str, default: str = "") -> str:
+    def get(self, name: str) -> Optional[str]:
+        if name not in self:
+            return None
+        return self.get(name, "")
+
+    def get(self, name: str, default: str) -> str:
         key = name.lower()
         for i in range(len(self._names)):
             if self._names[i] == key:
@@ -70,7 +78,7 @@ class Headers:
     def __getitem__(self, name: str) -> str:
         if name not in self:
             raise KeyError(name)
-        return self.get(name)
+        return self.get(name, "")
 
     def __setitem__(self, name: str, value: str):
         """Replaces every existing value of `name`."""
@@ -317,17 +325,14 @@ def percent_decode(s: str, plus: bool = False) -> str:
         j += 1
     return bytes(out, j).decode("utf-8", "replace")
 
-def parse_query(s: str) -> Dict[str, str]:
-    """Query parameters; the last of any duplicates wins, as in Starlette."""
-    result: Dict[str, str] = {}
+def parse_query(s: str) -> List[Tuple[str, str]]:
+    """Names and values in the order they were sent, duplicates included."""
+    result: List[Tuple[str, str]] = []
     if len(s) == 0:
         return result
     for part in s.split("&"):
         if len(part) == 0:
             continue
-        eq = part.find("=")
-        if eq < 0:
-            result[percent_decode(part, plus=True)] = ""
-        else:
-            result[percent_decode(part[:eq], plus=True)] = percent_decode(part[eq + 1:], plus=True)
+        name, _, value = part.partition("=")
+        result.append((percent_decode(name, plus=True), percent_decode(value, plus=True)))
     return result
