@@ -19,8 +19,8 @@ classifiers = [
 
 [project.urls]
 Homepage = "https://fastapi-startkit.github.io/docs/xito"
-Repository = "https://github.com/fastapi-startkit/fastapi-startkit-xito"
-Issues = "https://github.com/fastapi-startkit/fastapi-startkit-xito/issues"
+Repository = "https://github.com/fastapi-startkit/xito"
+Issues = "https://github.com/fastapi-startkit/xito/issues"
 
 [project.scripts]
 xito = "xito.cli:main"

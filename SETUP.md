@@ -152,8 +152,8 @@ Not supported: chunked request bodies, TLS, HTTP/2, and FastAPI-style validation
 To change Xito itself, clone the repository:
 
 ```bash
-git clone https://github.com/fastapi-startkit/fastapi-startkit-xito.git
-cd fastapi-startkit-xito
+git clone https://github.com/fastapi-startkit/xito.git
+cd xito
 scripts/setup.sh        # downloads Codon 0.20.9 into .codon/
 ```
 
