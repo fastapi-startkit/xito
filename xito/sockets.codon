@@ -1,4 +1,5 @@
-# Non-blocking TCP sockets through the macOS C library.
+# Non-blocking TCP sockets through the C library of macOS or Linux.
+import internal.static as static
 from internal.types.error import _errno
 from C import socket(i32, i32, i32) -> i32 as _c_socket
 from C import bind(i32, cobj, u32) -> i32 as _c_bind
@@ -14,8 +15,9 @@ from C import inet_pton(i32, cobj, cobj) -> i32 as _c_inet_pton
 from C import strerror(i32) -> cobj as _c_strerror
 # The handler is declared as an integer to pass the constant SIG_IGN, which is 1.
 from C import signal(i32, int) -> int as _c_signal
-# fcntl is variadic, and Apple arm64 passes variadic arguments on the stack.
-# Filling all eight argument registers pushes the ninth argument there.
+# fcntl is variadic. Linux takes the third argument from the third position, but
+# Apple arm64 passes variadic arguments on the stack. Filling all eight argument
+# registers pushes the ninth argument there, so _fcntl() passes it in both places.
 from C import fcntl(i32, i32, int, int, int, int, int, int, int) -> i32 as _c_fcntl
 
 WOULD_BLOCK: Literal[int] = -1
@@ -23,39 +25,52 @@ WOULD_BLOCK: Literal[int] = -1
 EINTR: Literal[int] = 4
 ENFILE: Literal[int] = 23
 EMFILE: Literal[int] = 24
-EAGAIN: Literal[int] = 35
-ECONNABORTED: Literal[int] = 53
+if static.platform() == "darwin":
+    EAGAIN: Literal[int] = 35
+    ECONNABORTED: Literal[int] = 53
+    _SOL_SOCKET: Literal[int] = 0xffff
+    _SO_REUSEADDR: Literal[int] = 0x0004
+    _SO_NOSIGPIPE: Literal[int] = 0x1022
+    _O_NONBLOCK: Literal[int] = 0x0004
+else:
+    EAGAIN: Literal[int] = 11
+    ECONNABORTED: Literal[int] = 103
+    _SOL_SOCKET: Literal[int] = 1
+    _SO_REUSEADDR: Literal[int] = 2
+    _O_NONBLOCK: Literal[int] = 0x0800
 
 _AF_UNIX: Literal[int] = 1
 _AF_INET: Literal[int] = 2
 _SOCK_STREAM: Literal[int] = 1
 _IPPROTO_TCP: Literal[int] = 6
 _TCP_NODELAY: Literal[int] = 1
-_SOL_SOCKET: Literal[int] = 0xffff
-_SO_REUSEADDR: Literal[int] = 0x0004
-_SO_NOSIGPIPE: Literal[int] = 0x1022
 _F_SETFD: Literal[int] = 2
 _FD_CLOEXEC: Literal[int] = 1
 _F_GETFL: Literal[int] = 3
 _F_SETFL: Literal[int] = 4
-_O_NONBLOCK: Literal[int] = 4
 
 def os_error(code: int, what: str) -> OSError:
     return OSError(code, f"{str.from_ptr(_c_strerror(i32(code)))} ({what})")
 
+def _fcntl(fd: int, command: int, arg: int = 0) -> int:
+    return int(_c_fcntl(i32(fd), i32(command), arg, 0, 0, 0, 0, 0, arg))
+
 def set_nonblocking(fd: int):
-    f = i32(fd)
-    flags = int(_c_fcntl(f, i32(_F_GETFL), 0, 0, 0, 0, 0, 0, 0))
-    _c_fcntl(f, i32(_F_SETFL), 0, 0, 0, 0, 0, 0, flags | _O_NONBLOCK)
-    if int(_c_fcntl(f, i32(_F_GETFL), 0, 0, 0, 0, 0, 0, 0)) & _O_NONBLOCK == 0:
+    _fcntl(fd, _F_SETFL, _fcntl(fd, _F_GETFL) | _O_NONBLOCK)
+    if _fcntl(fd, _F_GETFL) & _O_NONBLOCK == 0:
         raise OSError("could not make socket non-blocking")
 
 def close_on_exec(fd: int):
-    _c_fcntl(i32(fd), i32(_F_SETFD), 0, 0, 0, 0, 0, 0, _FD_CLOEXEC)
+    _fcntl(fd, _F_SETFD, _FD_CLOEXEC)
 
 def _set_flag(fd: int, level: int, option: int):
     one = i32(1)
     _c_setsockopt(i32(fd), i32(level), i32(option), __ptr__(one).as_byte(), u32(4))
+
+def _no_sigpipe(fd: int):
+    # Linux has no such option; there, ignore_sigpipe() does all the work.
+    if static.platform() == "darwin":
+        _set_flag(fd, _SOL_SOCKET, _SO_NOSIGPIPE)
 
 def ignore_sigpipe():
     """Makes sending to a closed connection an error, not the end of the process.
@@ -68,11 +83,15 @@ def ignore_sigpipe():
 def listen_tcp(host: str, port: int) -> int:
     if not 0 <= port <= 65535:
         raise ValueError(f"invalid port: {port}")
-    # struct sockaddr_in: len, family, port (big endian), address, padding
+    # struct sockaddr_in: family, port (big endian), address, padding. The family
+    # takes two bytes on Linux; on macOS the first of them is the length.
     addr = Ptr[byte](16)
     bytes.memset(addr, u8(0), 16)
-    addr[0] = byte(16)
-    addr[1] = byte(_AF_INET)
+    if static.platform() == "darwin":
+        addr[0] = byte(16)
+        addr[1] = byte(_AF_INET)
+    else:
+        addr[0] = byte(_AF_INET)
     addr[2] = byte(port >> 8)
     addr[3] = byte(port & 255)
     name = "127.0.0.1" if host == "localhost" else host
@@ -95,7 +114,7 @@ def accept_nb(fd: int) -> int:
         conn = int(_c_accept(i32(fd), cobj(), cobj()))
         if conn >= 0:
             set_nonblocking(conn)
-            _set_flag(conn, _SOL_SOCKET, _SO_NOSIGPIPE)
+            _no_sigpipe(conn)
             _set_flag(conn, _IPPROTO_TCP, _TCP_NODELAY)
             return conn
         code = _errno()
@@ -139,5 +158,5 @@ def socket_pair() -> Tuple[int, int]:
     a, b = int(fds[0]), int(fds[1])
     for fd in (a, b):
         set_nonblocking(fd)
-        _set_flag(fd, _SOL_SOCKET, _SO_NOSIGPIPE)
+        _no_sigpipe(fd)
     return a, b

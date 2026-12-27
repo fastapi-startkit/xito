@@ -3,6 +3,7 @@
 # Copies are started afresh rather than forked: a forked child would inherit the
 # garbage collector's state without its threads.
 import sys
+import internal.static as static
 from time import sleep, time
 from internal.types.error import _errno
 from .sockets import EINTR, os_error, close_fd, close_on_exec, socket_pair
@@ -12,12 +13,16 @@ from C import unsetenv(cobj) -> i32 as _c_unsetenv
 from C import sysconf(i32) -> int as _c_sysconf
 from C import waitpid(i32, cobj, i32) -> i32 as _c_waitpid
 from C import posix_spawn(cobj, cobj, cobj, cobj, cobj, cobj) -> i32 as _c_posix_spawn
-from C import _NSGetExecutablePath(cobj, cobj) -> i32 as _c_executable_path
-from C import _NSGetArgv() -> Ptr[cobj] as _c_argv
-from C import _NSGetEnviron() -> Ptr[cobj] as _c_environ
+if static.platform() == "darwin":
+    from C import _NSGetExecutablePath(cobj, cobj) -> i32 as _c_executable_path
+    from C import _NSGetArgv() -> Ptr[cobj] as _c_argv
+    from C import _NSGetEnviron() -> Ptr[cobj] as _c_environ
+    _SC_NPROCESSORS_ONLN: Literal[int] = 58
+else:
+    from C import environ: cobj as _c_environ
+    _SC_NPROCESSORS_ONLN: Literal[int] = 84
 
 _ENV = "XITO_WORKER"  # "listener,lifeline" file descriptors
-_SC_NPROCESSORS_ONLN: Literal[int] = 58
 _RESTART_DELAY = 1.0
 
 def cpu_count() -> int:
@@ -34,20 +39,49 @@ def inherited_sockets() -> Optional[Tuple[int, int]]:
     close_on_exec(int(lifeline))
     return int(listener), int(lifeline)
 
-def _executable() -> Ptr[byte]:
-    size = u32(4096)
-    path = Ptr[byte](4096)
-    if int(_c_executable_path(path, __ptr__(size).as_byte())) != 0:
-        raise OSError("the program's path is too long")
-    return path
+class _Program:
+    """What it takes to start this program again."""
+    path: cobj
+    argv: cobj
 
-def _start(path: Ptr[byte]) -> int:
-    pid = i32(0)
-    code = int(_c_posix_spawn(__ptr__(pid).as_byte(), path, cobj(), cobj(),
-                              _c_argv()[0], _c_environ()[0]))
-    if code:
-        raise os_error(code, "starting a worker")
-    return int(pid)
+    def __init__(self):
+        if static.platform() == "darwin":
+            size = u32(4096)
+            self.path = Ptr[byte](4096)
+            if int(_c_executable_path(self.path, __ptr__(size).as_byte())) != 0:
+                raise OSError("the program's path is too long")
+            self.argv = _c_argv()[0]
+        else:
+            # Still this program if its file has been replaced since.
+            self.path = "/proc/self/exe".c_str()
+            line = b""  # each argument ends with a zero byte
+            with open("/proc/self/cmdline", "rb") as f:
+                # In pieces: these files claim to be empty, and read() believes it.
+                while piece := f.read(4096):
+                    line += piece
+            args = Ptr[cobj](line.count(b"\0") + 1)
+            count = 0
+            start = 0
+            for i in range(len(line)):
+                if line[i] == 0:
+                    args[count] = line._ptr + start
+                    count += 1
+                    start = i + 1
+            args[count] = cobj()
+            self.argv = args.as_byte()
+
+    def start(self) -> int:
+        """Returns the process id."""
+        if static.platform() == "darwin":
+            env = _c_environ()[0]
+        else:
+            env = _c_environ
+        pid = i32(0)
+        code = int(_c_posix_spawn(__ptr__(pid).as_byte(), self.path, cobj(), cobj(),
+                                  self.argv, env))
+        if code:
+            raise os_error(code, "starting a worker")
+        return int(pid)
 
 def supervise(listener: int, count: int):
     """Starts `count` workers and replaces any that exit. Never returns."""
@@ -56,12 +90,12 @@ def supervise(listener: int, count: int):
     ours, lifeline = socket_pair()
     close_on_exec(ours)
     _c_setenv(_ENV.c_str(), f"{listener},{lifeline}".c_str(), i32(1))
-    path = _executable()
+    program = _Program()
     missing = count
     while True:
         while missing:
             try:
-                _start(path)
+                program.start()
                 missing -= 1
             except OSError as e:
                 print(e, file=sys.stderr)
