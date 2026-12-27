@@ -1,15 +1,15 @@
 <p align="center">
     <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="art/logo-dark.svg">
-        <source media="(prefers-color-scheme: light)" srcset="art/logo-light.svg">
-        <img src="art/logo-light.svg" alt="FastAPI Startkit Xito" width="416">
+        <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/fastapi-startkit/fastapi-startkit-xito/main/art/logo-dark.svg">
+        <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/fastapi-startkit/fastapi-startkit-xito/main/art/logo-light.svg">
+        <img src="https://raw.githubusercontent.com/fastapi-startkit/fastapi-startkit-xito/main/art/logo-light.svg" alt="FastAPI Startkit Xito" width="416">
     </picture>
 </p>
 
 <p align="center">
-    <a href="SETUP.md"><img src="https://img.shields.io/badge/codon-0.20.9-blue.svg" alt="Codon 0.20.9"></a>
-    <a href="SETUP.md#requirements"><img src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey.svg" alt="Runs on macOS and Linux"></a>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="MIT license"></a>
+    <a href="https://github.com/fastapi-startkit/fastapi-startkit-xito/blob/main/SETUP.md"><img src="https://img.shields.io/badge/codon-0.20.9-blue.svg" alt="Codon 0.20.9"></a>
+    <a href="https://github.com/fastapi-startkit/fastapi-startkit-xito/blob/main/SETUP.md#requirements"><img src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey.svg" alt="Runs on macOS and Linux"></a>
+    <a href="https://github.com/fastapi-startkit/fastapi-startkit-xito/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="MIT license"></a>
 </p>
 
 ## Introduction
@@ -28,17 +28,25 @@ app = Xito(routes=[Route("/", home)])
 app.run(port=8000)
 ```
 
+Save this as `app.py`, then compile and start it:
+
+```bash
+pip install xito
+xito build app.py
+build/app
+```
+
 In our load test on Linux, using one core each, Xito served 3.5 to 3.9 times as many requests per second as Starlette on Uvicorn, and 91 to 105% as many as Axum (Rust).
 
 ## Official Documentation
 
-To install Xito and run your first app, follow the [setup guide](SETUP.md). It also covers moving from Starlette, what is not supported yet, and the server's limits.
+To install Xito and run your first app, follow the [setup guide](https://github.com/fastapi-startkit/fastapi-startkit-xito/blob/main/SETUP.md). It also covers moving from Starlette, what is not supported yet, and the server's limits.
 
 An introduction to Xito, with the load test results, can be found on the [FastAPI Startkit website](https://fastapi-startkit.github.io/docs/xito).
 
 ## Contributing
 
-Contributions are welcome. Please open an issue to discuss a change before sending a pull request. The setup guide explains how to [run the tests](SETUP.md#running-the-tests).
+Contributions are welcome. Please open an issue to discuss a change before sending a pull request. The setup guide explains how to [run the tests](https://github.com/fastapi-startkit/fastapi-startkit-xito/blob/main/SETUP.md#running-the-tests).
 
 ## Code of Conduct
 
@@ -50,4 +58,4 @@ If you discover a security vulnerability within Xito, please report it privately
 
 ## License
 
-Xito is open-sourced software licensed under the [MIT license](LICENSE).
+Xito is open-sourced software licensed under the [MIT license](https://github.com/fastapi-startkit/fastapi-startkit-xito/blob/main/LICENSE).

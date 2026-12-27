@@ -1,24 +1,20 @@
 #!/bin/bash
-# Releases a new version: tests, version bump, commit, tag, push and GitHub release.
+# Releases a new version: tests, version bump, build, commit, tag, push, PyPI and GitHub release.
 # Usage: ./release.sh [patch|minor|major]    (default: patch)
 set -euo pipefail
 cd "$(dirname "$0")"
 
 BUMP_TYPE=${1:-patch}
-VERSION_FILE=xito/__init__.codon
+FILES=(pyproject.toml xito/__init__.codon)
 fail() { echo "❌ $1" >&2; exit 1; }
 
-CURRENT=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' "$VERSION_FILE")
-[[ $CURRENT =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || fail "No valid __version__ in $VERSION_FILE"
-major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]}
 case "$BUMP_TYPE" in
-  patch) VERSION=$major.$minor.$((patch + 1)) ;;
-  minor) VERSION=$major.$((minor + 1)).0 ;;
-  major) VERSION=$((major + 1)).0.0 ;;
+  patch | minor | major) ;;
   *) fail "Usage: ./release.sh [patch|minor|major]" ;;
 esac
+VERSION=$(uv version --short --dry-run --bump "$BUMP_TYPE" | sed 's/.*=> //')
 
-echo "🚀 Releasing v$VERSION (now v$CURRENT)..."
+echo "🚀 Releasing v$VERSION..."
 [ "$(git branch --show-current)" = main ] || fail "Switch to main first"
 [ -z "$(git status --porcelain)" ] || fail "Commit or remove your local changes first"
 gh auth status >/dev/null 2>&1 || fail "Log in to GitHub first: gh auth login"
@@ -33,10 +29,18 @@ scripts/test.sh
 PREV_TAG=$(git describe --tags --abbrev=0 2>/dev/null || true)
 NOTES=$(git log --no-merges --pretty=format:"- %s" ${PREV_TAG:+"$PREV_TAG..HEAD"})
 
+echo "🔨 Building the package..."
+uv version -q --frozen "$VERSION"
+sed -i.bak "s/^__version__ = .*/__version__ = \"$VERSION\"/" xito/__init__.codon
+rm xito/__init__.codon.bak
+rm -rf dist
+if ! { uv build -q && uvx -q twine check --strict dist/*; }; then
+  git checkout -q -- "${FILES[@]}"
+  fail "The package could not be built. Nothing was released"
+fi
+
 echo "📌 Committing and tagging..."
-sed -i.bak "s/^__version__ = .*/__version__ = \"$VERSION\"/" "$VERSION_FILE"
-rm "$VERSION_FILE.bak"
-git add "$VERSION_FILE"
+git add "${FILES[@]}"
 git commit -q -m "chore: release v$VERSION"
 git tag "v$VERSION"
 
@@ -48,8 +52,12 @@ if ! git push -q --atomic origin main "v$VERSION"; then
   fail "The push failed. Nothing was released"
 fi
 
+echo "🐍 Publishing to PyPI..."
+uvx -q twine upload dist/* ||
+  fail "v$VERSION is pushed, but is not on PyPI or GitHub Releases. Run: uvx twine upload dist/* && gh release create v$VERSION --title v$VERSION --generate-notes"
+
 echo "📦 Creating the GitHub release..."
 gh release create "v$VERSION" --title "v$VERSION" --notes "$NOTES" ||
-  fail "v$VERSION is pushed, but has no GitHub release. Run: gh release create v$VERSION --title v$VERSION --generate-notes"
+  fail "v$VERSION is on PyPI, but has no GitHub release. Run: gh release create v$VERSION --title v$VERSION --generate-notes"
 
 echo "✅ Released v$VERSION"
