@@ -20,7 +20,7 @@ In our load test on Linux, using one core each, Xito served 3.5 to 3.9 times as 
 
 ## Official Documentation
 
-To install Xito and run your first app, follow the [setup guide](https://github.com/fastapi-startkit/xito/blob/main/SETUP.md). It also covers moving from Starlette, what is not supported yet, and the server's limits.
+To compile an app with Xito, see the [setup guide](https://github.com/fastapi-startkit/xito/blob/main/SETUP.md).
 
 An introduction to Xito, with the load test results, can be found on the [FastAPI Startkit website](https://fastapi-startkit.github.io/docs/xito).
 
