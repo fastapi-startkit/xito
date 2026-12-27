@@ -2,13 +2,12 @@
 
 - [Requirements](#requirements)
 - [Installation](#installation)
-- [Running the example](#running-the-example)
 - [Writing an app](#writing-an-app)
 - [Using every CPU core](#using-every-cpu-core)
 - [Running on another machine](#running-on-another-machine)
 - [Moving from Starlette](#moving-from-starlette)
 - [Limits](#limits)
-- [Running the tests](#running-the-tests)
+- [Working on Xito](#working-on-xito)
 
 ## Requirements
 
@@ -18,37 +17,17 @@ Xito runs on Macs with Apple silicon, and on Linux (x86_64 and arm64). Linux als
 sudo apt install curl g++ zlib1g-dev
 ```
 
-You do not need to install Codon yourself. The setup script downloads the version Xito uses.
+You also need Python 3.10 or later for the `xito` command. Your compiled app does not use Python. You do not need to install Codon: the command downloads the version Xito uses.
 
 ## Installation
 
 ```bash
-git clone https://github.com/fastapi-startkit/fastapi-startkit-xito.git
-cd fastapi-startkit-xito
-scripts/setup.sh        # downloads Codon 0.20.9 into .codon/
-```
-
-## Running the example
-
-[examples/todo.py](examples/todo.py) is a small to-do list API. Build it, then start it on port 8000:
-
-```bash
-mkdir -p build
-.codon/bin/codon build -release -o build/todo examples/todo.py
-build/todo 8000
-```
-
-Then, in another terminal:
-
-```bash
-curl -d '{"title":"Buy milk"}' http://127.0.0.1:8000/todos    # {"id":1,"title":"Buy milk","done":false}
-curl -X POST http://127.0.0.1:8000/todos/1/done               # {"id":1,"title":"Buy milk","done":true}
-curl http://127.0.0.1:8000/todos                              # [{"id":1,"title":"Buy milk","done":true}]
+pip install xito
 ```
 
 ## Writing an app
 
-Save your app next to the `xito/` folder, for example as `app.py`, and import from `xito`. In a subfolder such as `examples/`, import from `..xito` instead.
+Save this as `app.py`:
 
 ```python
 from xito import JSON
@@ -87,8 +66,7 @@ app.run(host="127.0.0.1", port=8000)
 Build and start it:
 
 ```bash
-mkdir -p build
-.codon/bin/codon build -release -o build/app app.py
+xito build app.py    # the first time, this also downloads Codon
 build/app
 ```
 
@@ -112,7 +90,7 @@ The default is one worker. Each worker is a separate process running your whole 
 
 ## Running on another machine
 
-The program loads libraries from `.codon/lib`, by the full path it had when you built it. To run it on another machine or in a container, copy that folder to the same path.
+The program loads libraries from `~/.cache/xito/codon-0.20.9/lib`, by the full path it had when you built it. To run it on another machine or in a container, copy that folder to the same path.
 
 By default the app only accepts connections from its own machine. To accept them from others, use `app.run(host="0.0.0.0", port=8000)`. Xito has no TLS, so put a proxy such as nginx in front of it for HTTPS.
 
@@ -169,7 +147,35 @@ Times are approximate, since they are checked once a second.
 
 Not supported: chunked request bodies, TLS, HTTP/2, and FastAPI-style validation.
 
-## Running the tests
+## Working on Xito
+
+To change Xito itself, clone the repository:
+
+```bash
+git clone https://github.com/fastapi-startkit/fastapi-startkit-xito.git
+cd fastapi-startkit-xito
+scripts/setup.sh        # downloads Codon 0.20.9 into .codon/
+```
+
+### Running the example
+
+[examples/todo.py](examples/todo.py) is a small to-do list API. Build it, then start it on port 8000:
+
+```bash
+mkdir -p build
+.codon/bin/codon build -release -o build/todo examples/todo.py
+build/todo 8000
+```
+
+Then, in another terminal:
+
+```bash
+curl -d '{"title":"Buy milk"}' http://127.0.0.1:8000/todos    # {"id":1,"title":"Buy milk","done":false}
+curl -X POST http://127.0.0.1:8000/todos/1/done               # {"id":1,"title":"Buy milk","done":true}
+curl http://127.0.0.1:8000/todos                              # [{"id":1,"title":"Buy milk","done":true}]
+```
+
+### Running the tests
 
 ```bash
 scripts/test.sh    # needs Python 3; about 30 seconds
@@ -177,3 +183,7 @@ scripts/test.sh    # needs Python 3; about 30 seconds
 # Compares Xito's answers with the real Starlette's. Needs uv; run it after test.sh.
 uv run --no-project --with starlette==1.11.2 --with uvicorn tests/starlette_compat.py
 ```
+
+### Releasing
+
+`./release.sh patch` (or `minor` or `major`) runs the tests, raises the version, and publishes to GitHub and PyPI. It needs [uv](https://docs.astral.sh/uv/), the GitHub CLI, and a PyPI API token.

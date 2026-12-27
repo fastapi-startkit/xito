@@ -1,0 +1,33 @@
+[project]
+name = "xito"
+version = "0.0.0"
+description = "An async web framework with Starlette's API, compiled to a native binary with Codon."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["codon", "web", "framework", "async", "http", "server", "starlette"]
+authors = [{ name = "Bedram Tamang" }]
+requires-python = ">=3.10"
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Internet :: WWW/HTTP :: HTTP Servers",
+]
+
+[project.urls]
+Homepage = "https://fastapi-startkit.github.io/docs/xito"
+Repository = "https://github.com/fastapi-startkit/fastapi-startkit-xito"
+Issues = "https://github.com/fastapi-startkit/fastapi-startkit-xito/issues"
+
+[project.scripts]
+xito = "xito.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.8.14,<0.12"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = ""
