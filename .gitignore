@@ -1,5 +1,4 @@
 .codon/
 build/
-bench/.venv/
 __pycache__/
 .DS_Store

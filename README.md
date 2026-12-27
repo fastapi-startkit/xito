@@ -2,7 +2,7 @@
 
 **Xito** (छिटो) means "fast" in Nepali. It is an async web framework in the style of [Starlette](https://www.starlette.io/), compiled to a native binary with [Codon](https://docs.exaloop.io/). It includes its own HTTP/1.1 server.
 
-In our benchmark it served 3.5 to 4 times as many requests per second as Starlette on Uvicorn, using one core each. Axum (Rust, on Tokio) was faster still: this framework reached 78 to 93% of its throughput. It can also [use every CPU core](#using-every-cpu-core).
+In our benchmark (small JSON responses on an Apple M3 Pro, December 2026) it served 3.5 to 4 times as many requests per second as Starlette on Uvicorn, using one core each. Axum (Rust, on Tokio) was faster still: this framework reached 78 to 93% of its throughput. It can also [use every CPU core](#using-every-cpu-core).
 
 It runs only on Macs with Apple silicon.
 
@@ -91,11 +91,8 @@ Times are approximate, since they are checked once a second.
 
 Not supported: Linux, WebSockets, streaming or chunked bodies, TLS, HTTP/2, static files, forms, uploads, typed path parameters such as `{id:int}`, and FastAPI-style validation.
 
-## Tests and benchmarks
+## Tests
 
 ```bash
 scripts/test.sh    # needs Python 3; about 30 seconds
-bench/run.sh       # needs uv, Rust and oha; about two and a half minutes
 ```
-
-[bench/results.md](bench/results.md) has the full results and the conditions behind them.

@@ -1,4 +1,4 @@
-# Bare server for the benchmark gate: finds the end of each header block and
+# Bare server for the end-to-end tests: finds the end of each header block and
 # answers with fixed JSON. No parsing, limits or routing.
 import sys
 from ..xito.loop import IOLoop
