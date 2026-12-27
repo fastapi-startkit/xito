@@ -1,4 +1,4 @@
-# A small to-do list API. Build it with Codon (see README.md), not Python.
+# A small to-do list API. Build it with Codon (see SETUP.md), not Python.
 import sys
 from ..xito import JSON
 from ..xito.applications import Xito
