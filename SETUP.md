@@ -133,6 +133,19 @@ As in Starlette, avoid a number directly after another parameter, as in `{name:p
 
 Not available yet: `Mount`, `HTTPEndpoint`, `url_for`, `exception_handlers`, `lifespan`, background tasks, `request.state`, `request.client`, forms and uploads, streaming, static files, templates, WebSockets, the test client, and the built-in CORS, GZip, session and authentication middleware.
 
+## Databases
+
+[xitosql](https://github.com/xitoapi/xitosql) is a non-blocking MySQL driver, in a package of its own.
+
+`xito build` shows an app only Xito and the installed packages made for it. Such a package names its module in the `xito.packages` entry point group, for example:
+
+```toml
+[project.entry-points."xito.packages"]
+xitosql = "xitosql"
+```
+
+The module must be a directory of its own, and its name must not be that of Xito or a Codon module. The files an app imports from it need the `.codon` suffix, because Codon finds no other there. A package that does not fit is skipped with a warning.
+
 ## Limits
 
 Times are approximate, since they are checked once a second.
