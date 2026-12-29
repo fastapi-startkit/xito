@@ -26,7 +26,7 @@ Issues = "https://github.com/fastapi-startkit/xito/issues"
 xito = "xito_cli:main"
 
 [build-system]
-requires = ["uv_build>=0.8.14,<0.12"]
+requires = ["uv_build>=0.13.0,<0.15"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
