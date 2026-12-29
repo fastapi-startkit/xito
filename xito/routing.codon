@@ -150,12 +150,16 @@ class Route:
 class Router:
     routes: List[Route]
     redirect_slashes: bool
+    allow_first: bool  # a 405 names only the methods of the first route that matches
+    error_response: Callable[[HTTPException], Response]
 
     def __init__(self, routes: Optional[List[Route]] = None, redirect_slashes: bool = True):
         self.routes = List[Route]()
         if routes is not None:
             self.routes.extend(routes.__val__())
         self.redirect_slashes = redirect_slashes
+        self.allow_first = False
+        self.error_response = error_response
 
     def add_route(self, path: str, endpoint: Callable[[Request], Coroutine[Response]],
                   methods: Optional[List[str]] = None):
@@ -165,7 +169,7 @@ class Router:
         try:
             return await self._dispatch(request)
         except HTTPException as e:
-            return error_response(e)
+            return self.error_response(e)
 
     async def _dispatch(self, request: Request) -> Coroutine[Response]:
         path = request._raw.path
@@ -179,6 +183,8 @@ class Router:
                 return await route.endpoint(request)
             if allowed is None:
                 allowed = List[str]()
+            elif self.allow_first:
+                continue
             for m in route.methods:
                 if m not in allowed.__val__():
                     allowed.__val__().append(m)

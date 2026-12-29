@@ -7,7 +7,7 @@ failed=0
 pids=()
 # Compile in parallel, then run one at a time because some tests measure time.
 # Release builds: they are what ships, and what the end-to-end tests use.
-for src in tests/*.codon examples/*.py; do
+for src in tests/*.codon tests/*_fixture.py examples/*.py; do
   [ -s "$src" ] || continue
   .codon/bin/codon build -release -o "build/$(basename "${src%.*}")" "$src" & pids+=($!)
 done

@@ -4,7 +4,7 @@ from .middleware import CallNext, Dispatch, Middleware
 from .parser import ParsedRequest
 from .requests import Request
 from .responses import PlainTextResponse, Response
-from .routing import Route, Router, error_response
+from .routing import Route, Router
 from .server import encode_response, log_failure, reason, serve
 
 class _Step:
@@ -23,6 +23,7 @@ class Xito:
     debug: bool  # answer unexpected errors with their message
     router: Router
     user_middleware: List[Middleware]
+    on_startup: List[Callable[[], Coroutine[NoneType]]]
     _app: CallNext
 
     def __init__(self, debug: bool = False, routes: Optional[List[Route]] = None,
@@ -32,6 +33,7 @@ class Xito:
         self.user_middleware = List[Middleware]()
         if middleware is not None:
             self.user_middleware.extend(middleware.__val__())
+        self.on_startup = []
         self._build()
 
     def _build(self):
@@ -56,7 +58,7 @@ class Xito:
         try:
             return await self._app(request)
         except HTTPException as e:  # raised by middleware
-            return error_response(e)
+            return self.router.error_response(e)
         except CancelledError as e:  # not an Exception
             return self._failure(request, e.typename, str(e))
         except Exception as e:
@@ -70,6 +72,10 @@ class Xito:
         response = await self.handle(Request(raw))
         return encode_response(response.status_code, response.headers, response.body, raw)
 
+    async def _startup(self) -> Coroutine[NoneType]:
+        for hook in self.on_startup:
+            await hook()
+
     def run(self, host: str = "127.0.0.1", port: int = 8000, workers: int = 1):
         """Serves until stopped. `workers=0` runs one process per CPU core."""
-        serve(self._serve, host, port, workers)
+        serve(self._serve, host, port, workers, self._startup)

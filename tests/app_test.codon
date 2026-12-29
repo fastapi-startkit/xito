@@ -186,6 +186,32 @@ def test_bad_routes():
             failed = True
         assert failed, path
 
+async def refused(request: Request, call_next) -> Coroutine[Response]:
+    raise HTTPException(401)
+
+def custom_error(e: HTTPException) -> Response:
+    return PlainTextResponse(f"custom {e.status_code} {e.detail_json is None}", e.status_code)
+
+async def test_router_settings():
+    other = Xito(routes=[Route("/multi", special), Route("/multi", read_body, methods=["POST"]),
+                         Route("/forbidden", forbidden)])
+    other.router.error_response = custom_error
+    other.router.allow_first = True
+    for path, status in [("/nope", 404), ("/forbidden", 403)]:
+        r = await other.handle(request("GET", path))
+        assert r.status_code == status and r.body == f"custom {status} True".encode()
+    outside = Xito(middleware=[Middleware(refused)])
+    outside.router.error_response = custom_error
+    assert (await outside.handle(request("GET", "/"))).body == b"custom 401 True"
+    r = await other.handle(request("POST", "/multi", "hey"))
+    assert r.body == b"hey"
+
+async def test_allow_first():
+    other = Xito(routes=[Route("/multi", special), Route("/multi", read_body, methods=["POST"])])
+    other.router.allow_first = True
+    r = await other.handle(request("DELETE", "/multi"))
+    assert r.status_code == 405 and r.headers["allow"] == "GET, HEAD"
+
 async def main():
     await test_routing()
     await test_methods()
@@ -195,6 +221,8 @@ async def main():
     await test_json()
     await test_query()
     await test_middleware()
+    await test_router_settings()
+    await test_allow_first()
 
 test_header_values()
 test_cookie_values()

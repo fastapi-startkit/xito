@@ -7,6 +7,7 @@ import internal.static as static
 from time import sleep, time
 from internal.types.error import _errno
 from .sockets import EINTR, os_error, close_fd, close_on_exec, socket_pair
+from C import exit(i32) as _c_exit
 from C import getenv(cobj) -> cobj as _c_getenv
 from C import setenv(cobj, cobj, i32) -> i32 as _c_setenv
 from C import unsetenv(cobj) -> i32 as _c_unsetenv
@@ -24,6 +25,7 @@ else:
 
 _ENV = "XITO_WORKER"  # "listener,lifeline" file descriptors
 _RESTART_DELAY = 1.0
+STARTUP_FAILED = 3  # exit status of a worker that would only fail again
 
 def cpu_count() -> int:
     return max(1, _c_sysconf(i32(_SC_NPROCESSORS_ONLN)))
@@ -106,6 +108,8 @@ def supervise(listener: int, count: int):
             if _errno() == EINTR:
                 continue
             raise os_error(_errno(), "waitpid")
+        if int(status) == STARTUP_FAILED << 8:
+            _c_exit(i32(STARTUP_FAILED))  # the other workers stop too
         signal = int(status) & 127
         cause = f"signal {signal}" if signal else f"status {int(status) >> 8 & 255}"
         print(f"worker {pid} ended ({cause}); restarting it", file=sys.stderr)
