@@ -247,6 +247,8 @@ These run under CPython and fail to build:
 | `return {"id": 1, "name": "a"}` | type error |
 | a factory dependency that carries a value | error |
 | `import requests`, or any Python package | `no module named` |
+| `import logging`, `uuid`, `dataclasses`, `decimal`, `hashlib`, `secrets` or `sqlite3`: parts of the standard library are missing | `no module named` |
+| `from pkg import sub`, where `sub` is a submodule (`from pkg.sub import name` works) | `cannot import name` |
 | `app.on_event`, lifespan | no such feature |
 | two body parameters | build error (proposed above) |
 | `yield` dependency | the prototype builds it and passes the generator on, so the build must reject it |
@@ -278,7 +280,7 @@ Codon only checks code that is reached. A function that adds a number to a strin
 
 **Proposal:** a dict with mixed values is written `{"id": JSON(1), "name": JSON("a")}`. `JSON` is Codon's JSON type, exported by `xitoapi`, and on the Python side it returns its argument unchanged. A model is usually the better choice. Without `JSON`, the dict runs in development and fails to build.
 
-The binary's responses must be written in UTF-8, as FastAPI's are. Codon has a `json` module, so `import json` works in both.
+The binary's responses must be written in UTF-8, as FastAPI's are. Codon has a `json` module, but `json.loads` returns Codon's `JSON` values, not Python objects. With `m = json.loads('{"a": 1}')`, `m["a"] + 1` runs on CPython and fails to build; `int(m["a"]) + 1` does both.
 
 ### Startup and the MySQL driver
 
@@ -321,6 +323,7 @@ The CPython side is the other half of that comparison, so the same requests can 
 ## Left to the builder
 
 - Module layout inside `xitoapi/`.
+- Adding `xitoapi`, and the driver if it is a separate package, to the build: `xito build` shows Codon only `xito`, and the package ships only `xito`.
 - The wording of build errors.
 - How compile-time parameter information becomes the per-route code.
 - How to return an `Optional` value from an async handler. Returning an `Optional` variable from an async function failed to compile.
