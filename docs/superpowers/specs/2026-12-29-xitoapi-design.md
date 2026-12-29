@@ -1,6 +1,6 @@
 # XitoAPI design
 
-XitoAPI is FastAPI's API on top of Xito, compiled to a native binary with Codon.
+XitoAPI is FastAPI's API on top of Xito, compiled to a native binary with Codon. During development, the same app runs on CPython with Uvicorn.
 
 This is a design only. Text marked **Proposal** has not been decided and needs approval. Everything else is a decision already made or a finding from the feasibility check, which ran a throwaway prototype on Codon 0.20.9 and unmodified Xito, on macOS, or of later experiments on the same setup. Questions still open are listed at the end.
 
@@ -15,6 +15,7 @@ The first version has:
 - typed requests
 - typed responses
 - `Depends`
+- one `app.py` that runs unchanged on CPython with Uvicorn for development, and compiles with Codon for release
 
 The APIs are the same as FastAPI's.
 
@@ -47,8 +48,8 @@ app.run()
 ## Non-goals
 
 - `yield` dependencies. Codon generators have no `throw` or `close`, so an error cannot be passed back into them. In the prototype, `yield db` followed by `db.commit()` could commit after a failed request.
-- Running real Pydantic, FastAPI or other Python packages. Codon compiles the app.
-- ASGI, Uvicorn and ASGI middleware, as in Xito.
+- Running real Pydantic, FastAPI or other Python packages in the release binary. Codon compiles the app.
+- ASGI, Uvicorn and ASGI middleware in the release binary, as in Xito.
 
 **Proposal:** these are also left out of the first version. None has been tested.
 
@@ -207,6 +208,84 @@ The alternative is to make model inheritance a build error. It is simpler and ru
 
 `HEAD` needs no change: FastAPI 0.170.2 answers it on `GET` routes, as Xito does. Older releases such as 0.115.0 answer 405.
 
+## Development and release
+
+Apps are written in Python syntax. During development they run on CPython with Uvicorn, and for release `xito build` compiles them. The same `app.py` does both.
+
+```bash
+python app.py                  # development: FastAPI and Uvicorn, reloads on change
+xito build app.py && build/app # release: the native binary
+```
+
+A throwaway experiment did this with one app and the prototype: a model, an async route with `Depends` and `status_code=201`. `python app.py` served it with FastAPI 0.170.2 and reloaded after an edit, and the compiled binary served the same requests.
+
+### The two packages
+
+**Proposal:** `xitoapi/` holds both, side by side. Python imports `__init__.py` and Codon imports `__init__.codon`: with both present, each picked its own file, also for a submodule. An app can use the same pair for its own modules.
+
+`__init__.py` is small, as FastAPI does the work:
+
+- `XitoAPI` is a subclass of `FastAPI`.
+- `BaseModel`, `Depends`, `HTTPException`, `Request` and the response classes are FastAPI's and Pydantic's own.
+- `app.run(host, port, workers)` starts Uvicorn with reload when the file is run as a script, and does nothing when Uvicorn imports it. `workers` is ignored, as reload uses one process. `uvicorn app:app --reload` also works.
+
+**Proposals:**
+
+- Both files export the same names, and a test checks it.
+- An XitoAPI app imports only from `xitoapi`, not from `xito`. Under CPython, `xito` holds only the build command, so `xito.responses` and the like cannot be imported.
+- FastAPI and Uvicorn are an extra, `pip install "xito[dev]"`, with `fastapi==0.170.2` pinned with the Pydantic and Uvicorn versions pinned too. Building needs no Python dependencies, as now.
+- The Python side turns off `/docs`, `/redoc` and `/openapi.json`, which the binary does not have.
+
+### Where behaviour differs
+
+Running under CPython does not show that the app compiles, or that the binary behaves the same.
+
+These run under CPython and fail to build:
+
+| Code | Build result |
+|---|---|
+| `return {"id": 1, "name": "a"}` | type error |
+| a factory dependency that carries a value | error |
+| `import requests`, or any Python package | `no module named` |
+| `app.on_event`, lifespan | no such feature |
+| two body parameters | build error (proposed above) |
+| `yield` dependency | the prototype builds it and passes the generator on, so the build must reject it |
+
+These build and behave differently:
+
+| Case | CPython | Binary |
+|---|---|---|
+| integers past 64 bits | grow | wrap silently |
+| order of a set | hash table order | not the same |
+| `def` handlers that block | run in a thread pool | stop every connection |
+| `workers` | one process | several, which share no memory |
+| `"2.5"` for a `float` | accepted | the prototype rejects it |
+| non-ASCII text in a response | UTF-8 | the prototype writes `\uXXXX` |
+
+The last two rows are prototype gaps to close. Under reload, module-level code also runs more than once, so opening connections or writing data there behaves differently.
+
+Codon only checks code that is reached. A function that adds a number to a string, and is never called, built without error.
+
+### Catching it early
+
+**Proposals:**
+
+- `xito check app.py` runs the rewrite and compiles without optimisation, keeping no binary. On a 207-line app that took 7.4 s against 10.8 s for a release build, so it is a check to run before pushing, not on every save.
+- The Python side rejects, when the route is added, what XitoAPI itself leaves out: `yield`, factory and bound-method dependencies, and a second body parameter. This catches them on the first reload. It cannot check what only Codon knows, such as types.
+- CI builds the binary on every change and runs the app's HTTP tests against it, not only against CPython.
+
+### JSON
+
+**Proposal:** a dict with mixed values is written `{"id": JSON(1), "name": JSON("a")}`. `JSON` is Codon's JSON type, exported by `xitoapi`, and on the Python side it returns its argument unchanged. A model is usually the better choice. Without `JSON`, the dict runs in development and fails to build.
+
+The binary's responses must be written in UTF-8, as FastAPI's are. Codon has a `json` module, so `import json` works in both.
+
+### Startup and the MySQL driver
+
+FastAPI has startup and lifespan hooks and the binary has none, so an app that connects there works in development only. **Proposal:** the Python side refuses them too, until the binary has them.
+
+A MySQL driver written for Codon cannot be imported by CPython. **Proposal:** the driver has one async API with two implementations: a `.codon` one that waits with `running_loop()`, and a `.py` one on an existing asyncio MySQL library. Both connect on first use. Each pool belongs to one worker, so the total number of connections grows with `workers`. One set of tests runs against both. Neither implementation has been built or tried.
+
 ## Gaps in the prototype to close
 
 None of these is a known Codon limit.
@@ -235,6 +314,8 @@ More broadly, values should be converted as Pydantic does by default, for exampl
 
 **Proposal:** as `tests/starlette_compat.py` does for Xito, one app is built with XitoAPI and also run with FastAPI 0.170.2. The same requests go to both, and status codes and bodies must match. This covers the 422 `type`, `loc`, `msg`, `input` and order.
 
+The CPython side is the other half of that comparison, so the same requests can run against `python app.py` and the binary.
+
 **Proposal:** the first version must pass on macOS and Linux. The prototype has not run on Linux.
 
 ## Left to the builder
@@ -257,3 +338,4 @@ More broadly, values should be converted as Pydantic does by default, for exampl
    - which route methods and decorator arguments exist
 3. Is it acceptable to leave out `Query`, `Header`, `Path` and `APIRouter`, given the goal of the same APIs? Without `Query` there are no list query parameters.
 4. Model inheritance: flatten it as proposed, or ban it? Either way, plain `codon build` does neither and can leak hidden fields. Stopping that has not been tried: is it acceptable to support only `xito build`?
+5. Is a MySQL driver with two implementations acceptable? The alternative is to develop against the binary whenever the app uses the database.
