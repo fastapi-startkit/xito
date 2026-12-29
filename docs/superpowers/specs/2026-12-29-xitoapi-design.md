@@ -64,7 +64,7 @@ app.run()
 ## Constraints
 
 - Codon 0.20.9, the version Xito pins.
-- Parameter and field reflection uses `internal.static`, which Codon marks as not for public use. A Codon upgrade can break it, so the reflection should sit in one module.
+- Parameter and field reflection uses `internal.static`, which Codon marks as not for public use. A Codon upgrade can break it, so the reflection should sit in one module. The check on `Depends` also relies on how Codon writes a function type's name.
 - Parameter names are only known at run time. They are matched to the path when the app starts, not when it compiles.
 - A dict's values must share a type: `return {"id": 1, "name": "a"}` does not compile.
 - One async handler cannot return different types.
@@ -115,7 +115,9 @@ This is FastAPI's rule, so `ids: list[int]` is a body, and a list query paramete
 
 **Proposal:** in the first version, `Depends` accepts only top-level functions and classes. Functions returned by a factory that use its variables (`Depends(require("admin"))`), bound methods and objects with `__call__` are build errors that say so.
 
-These carry values. Calling them works, but reflecting on their parameters also returns the carried values, such as `$role` or `self`, under names that are only known at run time. Supporting them has not been tried. An experiment showed that the number of carried values is known at compile time, so they can be rejected with a clear message. It also rejects a function with another function as a parameter's default.
+These carry values. Calling them works, but reflecting on their parameters also returns the carried values, such as `$role` or `self`, under names that are only known at run time. Supporting them has not been tried.
+
+Rejecting them was tried. A function's type name shows at compile time which parameters are already filled: a top-level function reads `pagination(...)`, a factory result `dep(...,int)` and a bound method `m(O,...)`. Requiring every place to read `...` rejected factory results that carry values and bound methods. It accepted top-level functions, including ones with a default read from a module variable, such as `limit: int = DEFAULT_LIMIT`. Counting the values a function holds does not work, because it rejects those defaults too. Objects with `__call__` are not functions and are rejected separately.
 
 The cache is keyed by the function's or class's own type, which differs between two functions or classes even when their signatures match. Nothing is read from memory to build the key.
 
@@ -145,11 +147,11 @@ A handler is a function with a route decorator. FastAPI uses its return annotati
 | Handler annotation | Rewrite |
 |---|---|
 | a model, `List` of a model, or a plain value such as `int` | moved to `response_model` |
-| `Optional[X]` | moved to `response_model`, and each `return` is wrapped, see below |
+| `Optional[X]` or `X \| None` | moved to `response_model`, and each `return` is wrapped, see below |
 | `Response` and its kinds, `None`, `dict` | removed |
 | anything else | build error |
 
-Without its annotation, an async function that returns `None` on one path and an `Item` on another does not compile, and neither `-> Coroutine[Optional[Item]]` nor returning `Optional[Item](...)` fixes it. Wrapping every value in a small class that holds an `Optional[Item]` does compile. So in two kinds of function annotated `Optional[X]`, the rewrite wraps every `return`, including a bare one and the end of the function, and the framework unwraps the value:
+Without its annotation, an async function that returns `None` on one path and an `Item` on another does not compile, and neither `-> Coroutine[Optional[Item]]` nor returning `Optional[Item](...)` fixes it. Wrapping every value in a small class that holds an `Optional[Item]` does compile. So in two kinds of function annotated `Optional[X]` or `X | None`, which are treated alike, the rewrite wraps every `return`, including a bare one and the end of the function, and the framework unwraps the value:
 
 - handlers
 - async dependencies, such as `async def current_user() -> Optional[User]`
