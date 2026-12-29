@@ -80,8 +80,19 @@ class IOLoop:
 
     def run(self, coro):
         """Runs `coro` to completion and returns its result."""
+        global _running
         loop = self.loop
         main = loop.create_task(coro)
+        outer = _running
+        _running = self
+        try:
+            self._run_until_done(main)
+        finally:
+            _running = outer
+        return main.result()
+
+    def _run_until_done(self, main):
+        loop = self.loop
         with _EnterLoop(loop):
             while not main.done():
                 steps = 0
@@ -93,4 +104,11 @@ class IOLoop:
                 if main.done():
                     break
                 self._poll(0.0 if self._has_work() else self._idle_timeout())
-        return main.result()
+
+_running: Optional[IOLoop] = None
+
+def running_loop() -> IOLoop:
+    """The loop running the current task, for code that waits on its own sockets."""
+    if _running is None:
+        raise RuntimeError("no running event loop")
+    return _running.__val__()
