@@ -1,4 +1,4 @@
-"""Runs tests/compat_fixture.codon on Xito and on the real Starlette and compares
+"""Runs tests/compat_fixture.py on Xito and on the real Starlette and compares
 every response. Not part of scripts/test.sh, because it downloads Starlette:
 
     scripts/test.sh
@@ -86,7 +86,7 @@ def start(command):
 
 
 def main():
-    source = (ROOT / "tests/compat_fixture.codon").read_text()
+    source = (ROOT / "tests/compat_fixture.py").read_text()
     source = source.replace("..xito", "starlette").replace("Xito", "Starlette")
     source = re.sub(r"app\.run\((.*)\)", r"__import__('uvicorn').run(app, \1)", source)
     with tempfile.TemporaryDirectory() as tmp:

@@ -184,8 +184,20 @@ class _Copy:
         return node
 
 
-def _is_literal(node):
-    return not any(isinstance(part, (ast.Call, ast.Name)) for part in ast.walk(node))
+def _empty(node, annotation):
+    """An empty list or dict default with its type, which Codon loses in another module."""
+    kinds = {ast.List: ("List", "list"), ast.Dict: ("Dict", "dict")}.get(type(node))
+    if kinds and not (node.elts if isinstance(node, ast.List) else node.keys):
+        for part in ast.walk(annotation):
+            if isinstance(part, ast.Subscript) and ast.unparse(part.value).split(".")[-1] in kinds:
+                return f"{ast.unparse(part)}()"
+    return None
+
+
+def _is_scalar(node):
+    """Whether a default can stay in the signature."""
+    return not any(isinstance(part, (ast.Call, ast.Name, ast.List, ast.Dict, ast.ListComp, ast.DictComp))
+                   for part in ast.walk(node))
 
 
 def _check_method(module, cls, node):
@@ -194,7 +206,8 @@ def _check_method(module, cls, node):
             raise module.error(part, f"model {cls.name}: {part.id} is not supported")
 
 
-def _flatten(app, module, cls, chain):
+def _flatten(app, module, cls, chain, imported):
+    """`imported` has the lines already added to the module. Codon loses a name imported twice."""
     models = [(m, c, _Model(app, m, c)) for m, c in chain]
     own = models[-1][2]
     copier = _Copy(app, module, cls)
@@ -229,8 +242,10 @@ def _flatten(app, module, cls, chain):
         parameter = f"{name}: {annotation}"
         value = f"_xito_own({name})"
         if node.value is not None:
-            default = _code(source, copier.copy(node.value, source, base))
-            if at_module_level and not _is_literal(node.value):
+            typed = copier.copy(unquoted(node.annotation), source, base)
+            empty = _empty(node.value, typed)
+            default = empty or _code(source, copier.copy(node.value, source, base))
+            if not empty and at_module_level and not _is_scalar(node.value):
                 shared = f"_xito_{cls.name}_{name}"
                 before.append(f"{shared}: {annotation} = {default}")
                 default, value = shared, f"_xito_own({name}, {shared})"
@@ -243,7 +258,7 @@ def _flatten(app, module, cls, chain):
 
     signature = ", ".join(["self", "*", *parameters] if parameters else ["self"])
     made = [f"def __init__({signature}):", *(f"    {line}" for line in body or ["pass"]),
-            "def __xito__(self): pass"]
+            f"def __xito__({signature}): pass"]
     for name, (source, base, node) in methods.items():
         if name not in own.methods:
             node = copier.copy(node, source, base)
@@ -253,7 +268,10 @@ def _flatten(app, module, cls, chain):
     if fields:
         copier.imports["_xito_own"] = "from xitoapi.models import own as _xito_own"
 
-    lines = [*copier.imports.values(), *before]
+    imports = [line for line in copier.imports.values() if line not in imported]
+    if at_module_level:
+        imported.update(imports)
+    lines = [*imports, *before]
     module.insert(start(cls), "".join(f"{line}\r{outer}" for line in lines))
     head = "".join(f"{line}\r{inner}" for line in added)
     module.insert(start(first), (f"\r{inner}" if one_line else "") + head)
@@ -279,6 +297,7 @@ def flatten(app):
                     if symbol and (symbol.module, symbol.node) in bases:
                         raise module.error(call, f"{call.func.id} with {symbol.node.name}: compiled models "
                                                  "do not inherit, so this would be False for its subclasses")
+    imported = {module: set() for module, _, _ in models}
     for module, cls, chain in models:
-        _flatten(app, module, cls, chain)
+        _flatten(app, module, cls, chain, imported[module])
     return {module.path: module.edited() for module, _, _ in models}

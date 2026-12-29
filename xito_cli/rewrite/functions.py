@@ -26,6 +26,7 @@ class Rewriter:
         self.handlers = {}  # (module, function): the route's path, or None
         self.dependencies = {}  # (module, function or class): a Depends call that names it
         self.wrapped = set()
+        self.called = set()  # by the compiled XitoAPI, with all arguments by position
         self.used = set()  # each use of Annotated that was understood
 
     # Meaning of expressions
@@ -209,6 +210,7 @@ class Rewriter:
             if (module, function) in done:
                 return
             done.add((module, function))
+            self.called.add((module, function))
             if function.args.vararg or function.args.kwarg:
                 raise module.error(function, f"{function.name}: * and ** parameters are not supported")
             for argument, default in self._parameters(module, function)[skip:]:
@@ -272,6 +274,9 @@ class Rewriter:
                 continue
             for function in module.nodes(*FUNCTIONS):
                 self._function(module, function)
+            for cls in module.nodes(ast.ClassDef):
+                if (module, cls) in self.dependencies:
+                    self._declare_fields(module, cls)
             for node in module.nodes(ast.AnnAssign):
                 self._variable(module, node)
             for call in module.nodes(ast.Call):
@@ -284,6 +289,11 @@ class Rewriter:
                 if node not in self.used and self.external(module, node) == "typing.Annotated":
                     raise module.error(node, "this use of Annotated is not supported; use it for a parameter, "
                                              "or as 'Name = Annotated[...]' at the top of a module")
+            for call in module.nodes(ast.Call):
+                if self.marker(module, call) == "Query":
+                    for value in [*call.args, *(k.value for k in call.keywords if k.arg == "default")]:
+                        if _default(value) != ast.unparse(value):
+                            module.replace(start(value), end(value), _default(value))
             self._imports(module)
             if module in self.helpers:
                 names = ", ".join(sorted(self.helpers[module].values()))
@@ -306,10 +316,13 @@ class Rewriter:
             module.replace((node.annotation.lineno, node.annotation.col_offset), end(node.annotation), plain)
 
     def _function(self, module, function):
+        called = (module, function) in self.called
+        if called and function.args.kwonlyargs:
+            self._drop_star(module, function)
         defaulted = False
         for argument, default in self._parameters(module, function):
             annotated = argument.annotation and self.annotated(module, argument.annotation, function)
-            required = argument not in function.args.kwonlyargs
+            required = called or argument not in function.args.kwonlyargs
             if annotated:
                 text, marker, call, where = annotated
                 if self.marker(where, call) == "Query":
@@ -317,7 +330,7 @@ class Rewriter:
                         raise module.error(argument, f"{argument.arg}: write the default after Annotated[...], "
                                                      "not inside its Query")
                     if default is not None:
-                        marker = f"{self.helper(module, 'with_default')}({marker}, {ast.unparse(default)})"
+                        marker = f"{self.helper(module, 'with_default')}({marker}, {_default(default)})"
                 elif default is not None:
                     raise module.error(argument, f"{argument.arg}: a Depends parameter cannot have a default")
                 first = argument.annotation.lineno, argument.annotation.col_offset
@@ -338,6 +351,51 @@ class Rewriter:
             elif defaulted and required:
                 module.insert(end(argument), f" = {self.helper(module, 'Required')}()")
         self._returns(module, function)
+
+    def _declare_fields(self, module, cls):
+        """Codon makes a class generic, with no type of its own, by a field that only __init__ has."""
+        declared = self._declared(module, cls)
+        init = next((node for node in cls.body if isinstance(node, FUNCTIONS) and node.name == "__init__"), None)
+        if init is None:
+            return
+        types = {argument.arg: argument.annotation for argument, _ in self._parameters(module, init)[1:]}
+        own = init.args.args[0].arg if init.args.args else None
+        lines = []
+        for node in _own_nodes(init):
+            if not isinstance(node, ast.Assign):
+                continue
+            for target in node.targets:
+                if not isinstance(target, ast.Attribute) or not isinstance(target.value, ast.Name) \
+                        or target.value.id != own or target.attr in declared:
+                    continue
+                if isinstance(node.value, ast.Name) and types.get(node.value.id) is not None:
+                    annotation = types[node.value.id]
+                    annotated = self.annotated(module, annotation, init)
+                    kind = annotated[0] if annotated else ast.unparse(unquoted(annotation))
+                elif isinstance(node.value, ast.Constant) and type(node.value.value) in (str, int, float, bool):
+                    kind = type(node.value.value).__name__
+                else:
+                    raise module.error(node, f"add '{target.attr}: <its type>' to the body of the class {cls.name}, "
+                                             "which is a dependency")
+                declared.add(target.attr)
+                lines.append(f"{target.attr}: {kind}\r{module.indent(cls.body[0])}")
+        module.insert(start(cls.body[0]), "".join(lines))
+
+    def _declared(self, module, cls):
+        names = {node.target.id for node in cls.body
+                 if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)}
+        for base in cls.bases:
+            symbol = self.app.resolve(module, base, cls)
+            if symbol and isinstance(symbol.node, ast.ClassDef):
+                names |= self._declared(symbol.module, symbol.node)
+        return names
+
+    def _drop_star(self, module, function):
+        """XitoAPI calls a function by position, so "*," goes away."""
+        before = *function.args.posonlyargs, *function.args.args, *function.args.defaults
+        first = function.args.kwonlyargs[0]
+        begin = max(map(end, before), default=(function.lineno, function.col_offset))
+        module.remove_star(begin, (first.lineno, first.col_offset))
 
     def _returns(self, module, function):
         key = module, function
@@ -396,19 +454,31 @@ class Rewriter:
     def _imports(self, module):
         nested = module.path.parent != self.app.root
         for node in module.nodes(ast.Import):
+            lines = []
             for alias in node.names:
                 self._check_import(module, node, alias.name)
-                if nested and self.app.find(module, 0, alias.name):
+                target = nested and self.app.find(module, 0, alias.name)
+                if target and not alias.asname and "." in alias.name:
                     raise module.error(node, f"write this as 'from {alias.name} import ...'; Codon finds "
                                              "'import a.b' only from the app's own directory")
+                lines.append(self._module_import(module, node, target, alias.asname or alias.name) if target
+                             else f"import {ast.unparse(alias)}")
+            if nested and any(line.startswith("from") for line in lines):
+                module.replace(start(node), end(node), _lines(module, node, lines))
         for node in module.nodes(ast.ImportFrom):
             if (node.names[0].asname or "").startswith("_xito_"):
                 continue
             if not node.level:
                 self._check_import(module, node, node.module)
+            inner = {alias.name: self.app.submodule(module, node, alias.name) for alias in node.names}
+            modules = [self._module_import(module, node, inner[alias.name], alias.asname or alias.name)
+                       for alias in node.names if inner[alias.name]]
+            names = [(alias.name, alias.asname) for alias in node.names if not inner[alias.name]]
+            if not names:
+                module.replace(start(node), end(node), _lines(module, node, modules))
+                continue
             target = self.app.find(module, node.level, node.module or "", node)
-            names = [(alias.name, alias.asname) for alias in node.names]
-            changed = False
+            changed = bool(modules)
             if node.module == "__future__":
                 names, changed = [], True
             elif node.module == "typing":
@@ -419,9 +489,8 @@ class Rewriter:
                     if name not in EXPORTS and name != "*":
                         raise module.error(node, f"xitoapi has no {name}")
             elif target:
-                changed = nested and not node.level
+                changed = changed or nested and not node.level
                 for name, asname in list(names):
-                    self._check_name(module, node, target, name)
                     symbol = self.app.member(target, name)
                     if symbol and symbol.value is not None and isinstance(symbol.value, ast.Subscript) \
                             and self.annotated(symbol.module, symbol.value, symbol.node):
@@ -433,7 +502,8 @@ class Rewriter:
                 source = self.app.relative(module, target) if target and nested else "." * node.level + node.module
                 listed = ", ".join(name + (f" as {asname}" if asname and asname != name else "")
                                    for name, asname in names)
-                module.replace(start(node), end(node), f"from {source} import {listed}")
+                module.replace(start(node), end(node),
+                               _lines(module, node, [*modules, f"from {source} import {listed}"]))
             else:
                 module.replace(start(node), end(node), "pass")
 
@@ -444,12 +514,27 @@ class Rewriter:
         if parts[0] == "xitoapi" and len(parts) > 1:
             raise module.error(node, "import from xitoapi, not from its submodules")
 
-    def _check_name(self, module, node, target, name):
-        owner = self.app.modules[target]
-        if name == "*" or name in owner.bindings(owner.tree) or not target.name.startswith("__init__."):
-            return
-        if any((target.parent / name).with_name(name + suffix).is_file() for suffix in (".py", ".codon")):
-            raise module.error(node, f"'{name}' is a module; import the names you need from it instead")
+    def _module_import(self, module, node, target, name):
+        """An import of the app's module `target` as `name`, in a form that Codon has."""
+        if module.path.parent == self.app.root:
+            return f"import {'.'.join(self.app.dotted(target))} as {name}"
+        source = self.app.relative(module, target)
+        dots, last = source[:len(source) - len(source.lstrip("."))], source.lstrip(".")
+        if "." in last:
+            raise module.error(node, f"'{name}' is a module, which Codon cannot import here; "
+                                     "import the names you need from it instead")
+        return f"from {dots} import {last} as {name}"
+
+
+def _default(value):
+    """The source of a default inside Query. Codon gives a bare None there no type."""
+    return "NoneType()" if isinstance(value, ast.Constant) and value.value is None else ast.unparse(value)
+
+
+def _lines(module, node, statements):
+    """Statements in place of one, with its indent. "\\r" keeps the line numbers."""
+    alone = module.indent(node).strip() == ""
+    return (f"\r{module.indent(node)}" if alone else "; ").join(statements)
 
 
 def _alternatives(expression):

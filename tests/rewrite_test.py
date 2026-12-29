@@ -7,7 +7,7 @@ import textwrap
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
-from xito.rewrite import App, BuildError, rewrite
+from xito_cli.rewrite import App, BuildError, rewrite
 
 HEAD = """\
 from typing import Annotated, Dict, List, Optional
@@ -79,8 +79,21 @@ class Modules(Case):
         self.assertEqual(out["pkg/sub/c.py"],
                          "from ...models import A as Z\nfrom ..b import B\n\n\ndef f(): pass\n")
 
+    def test_modules_imported_from_packages(self):
+        out = self.rewrite({"app.py": "from pkg import b, X, c as d\nfrom pkg.b import B\nclass D(d.C): pass\n",
+                            "pkg/__init__.py": "X = 1\n",
+                            "pkg/b.py": "from pkg import c\nfrom . import c as e\nimport models, os\nB = 1\n",
+                            "pkg/c.py": "import models as m\nclass C(m.M): pass\n",
+                            "models.py": "from xitoapi import BaseModel\nclass M(BaseModel): x: int\n"})
+        self.assertTrue(out["app.py"].startswith(
+            "import pkg.b as b~import pkg.c as d~from pkg import X\nfrom pkg.b import B\n"), out["app.py"])
+        self.assertIn("x: int", out["app.py"])
+        self.assertEqual(out["pkg/b.py"], "from . import c as c\nfrom . import c as e\n"
+                                          "from .. import models as models~import os\nB = 1\n")
+
     def test_imports_that_cannot_work(self):
-        self.fails({"app.py": "from pkg import b\n", "pkg/__init__.py": "", "pkg/b.py": ""}, "is a module", 1)
+        self.fails({"app.py": "import a.c\n", "a/c.py": "from pkg import b\n", "pkg/b.py": ""},
+                   "'b' is a module", 1, "a/c.py")
         self.fails({"app.py": "import pkg.a\n", "pkg/a.py": "import pkg.b\n", "pkg/b.py": ""},
                    "from pkg.b import", 1, "pkg/a.py")
         self.fails({"app.py": "from .nope import b\n"}, "no module named '.nope'", 1)
@@ -95,7 +108,7 @@ class Modules(Case):
         self.assertEqual(out["app.py"], "pass\npass\nfrom typing import List\n")
 
 
-INIT = "def __init__(self, *, {}):~        {}~    def __xito__(self): pass"
+INIT = "def __init__(self, *, {0}):~        {1}~    def __xito__(self, *, {0}): pass"
 
 
 class Models(Case):
@@ -105,9 +118,9 @@ class Models(Case):
                 "text"
                 x: int  # é
                 tags: List["A"] = []  # note
-            """), "from xitoapi.models import own as _xito_own~class A(BaseModel):\n"
+            """), "class A(BaseModel):\n"
             '    "text"\n    x: int  # é\n    tags: List[A]~    '
-            + INIT.format("x: int, tags: List[A] = []",
+            + INIT.format("x: int, tags: List[A] = List[A]()",
                           "self.x = _xito_own(x)~        self.tags = _xito_own(tags)") + "  # note\n")
 
     def test_inheritance(self):
@@ -155,6 +168,9 @@ class Models(Case):
                 self.assertIn("class B(_xito_BaseModel)", out["app.py"])
                 self.assertIn("secret: int~", out["app.py"])
 
+    def test_a_repeated_import_is_clear(self):
+        self.assertIn("name: str~", self.body("from xitoapi import BaseModel\nclass A(Item): pass\n"))
+
     def test_a_shared_default_is_kept_for_comparison(self):
         out = self.body("class A(BaseModel):\n    i: Item = Item(name='x')\n")
         self.assertIn("_xito_A_i: Item = Item(name='x')~class A(", out)
@@ -199,7 +215,7 @@ class Functions(Case):
                         *, k: str): pass
             """), """\
 async def f(é: int, db: int = Depends(get_db), n: int = _xito_Required(),  # é
-            q: int = _xito_with_default(Query(alias='a'), 5), r: Optional[Item] = _xito_with_default(Query(), None),
+            q: int = _xito_with_default(Query(alias='a'), 5), r: Optional[Item] = _xito_with_default(Query(), NoneType()),
             *, k: str): pass
 """)
 

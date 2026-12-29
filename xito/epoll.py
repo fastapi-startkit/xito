@@ -1,4 +1,4 @@
-# Waits for socket events on Linux. See kqueue.codon for the macOS version, which
+# Waits for socket events on Linux. See kqueue.py for the macOS version, which
 # has the same interface.
 from math import ceil
 from internal.types.error import _errno

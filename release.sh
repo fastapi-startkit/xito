@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 BUMP_TYPE=${1:-patch}
-FILES=(pyproject.toml xito/__init__.codon)
+FILES=(pyproject.toml xito/__init__.py)
 fail() { echo "❌ $1" >&2; exit 1; }
 
 case "$BUMP_TYPE" in
@@ -31,8 +31,8 @@ NOTES=$(git log --no-merges --pretty=format:"- %s" ${PREV_TAG:+"$PREV_TAG..HEAD"
 
 echo "🔨 Building the package..."
 uv version -q --frozen "$VERSION"
-sed -i.bak "s/^__version__ = .*/__version__ = \"$VERSION\"/" xito/__init__.codon
-rm xito/__init__.codon.bak
+sed -i.bak "s/^__version__ = .*/__version__ = \"$VERSION\"/" xito/__init__.py
+rm xito/__init__.py.bak
 rm -rf dist
 if ! { uv build -q && uvx -q twine check --strict dist/*; }; then
   git checkout -q -- "${FILES[@]}"

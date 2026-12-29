@@ -2,6 +2,7 @@
 import ast
 import builtins
 import pathlib
+import re
 import sys
 from dataclasses import dataclass
 
@@ -172,6 +173,12 @@ class Module:
             raise self.error(function, "write the return annotation on one line")
         self._edits.append((arrow, b, ""))
 
+    def remove_star(self, first, last):
+        """Removes the "*," between two parameters."""
+        a = self._offset(first)
+        star = re.compile(rb"(?:#[^\n]*|[^#*])*(\*\s*,)").match(self._data, a, self._offset(last))
+        self._edits.append((*star.span(1), "\n" * star[1].count(b"\n")))
+
     def edited(self):
         out, at = [], 0
         for a, b, text in sorted(self._edits, key=lambda edit: edit[:2]):  # keeps insertion order
@@ -210,15 +217,43 @@ class App:
                 if target:
                     self._load(target)
         for node in module.nodes(ast.ImportFrom):
-            target = self.find(module, node.level, node.module or "", node)
-            if target:
-                self._load(target)
+            inner = [self.submodule(module, node, alias.name) for alias in node.names]
+            for target in inner:
+                if target:
+                    self._load(target)
+            if not all(inner):
+                target = self.find(module, node.level, node.module or "", node)
+                if target:
+                    self._load(target)
+
+    def submodule(self, module, node, name):
+        """The file of `name` in `from package import name` if that is a module of the app."""
+        dotted = f"{node.module}.{name}" if node.module else name
+        if name == "*" or not node.level and dotted.split(".")[0] in ("xito", "xitoapi"):
+            return None
+        place = self._place(module, node.level, node.module or "", node)
+        package = _file(place / "__init__")
+        if package:
+            self._load(package)
+            if name in self.modules[package].bindings(self.modules[package].tree):
+                return None
+        return _file(place / name / "__init__") or _file(place / name)
 
     def find(self, module, level, name, node=None):
         """The file of an imported module, or None if it is not part of the app."""
         parts = name.split(".") if name else []
         if level == 0 and parts[0] in ("xito", "xitoapi"):
             return None
+        place = self._place(module, level, name, node)
+        found = _file(place / "__init__") or _file(place)
+        if found:
+            return found
+        if level:
+            raise module.error(node, f"no module named '{'.' * level}{name}'")
+        return None
+
+    def _place(self, module, level, name, node):
+        """Where an imported module is, without its suffix."""
         base = self.root
         if level:
             base = module.path.parent
@@ -226,14 +261,7 @@ class App:
                 base = base.parent
             if base != self.root and self.root not in base.parents:
                 raise module.error(node, "import from outside the app's directory")
-        place = base.joinpath(*parts)
-        for candidate in (place / "__init__.codon", place / "__init__.py",
-                          place.with_name(place.name + ".codon"), place.with_name(place.name + ".py")):
-            if candidate.is_file():
-                return candidate
-        if level:
-            raise module.error(node, f"no module named '{'.' * level}{name}'")
-        return None
+        return base.joinpath(*name.split(".")) if name else base
 
     @property
     def uses_xitoapi(self):
@@ -267,15 +295,21 @@ class App:
     def _bound(self, module, scope, name, seen):
         key = module, scope, name
         bindings = module.bindings(scope).get(name, [])
-        if len(bindings) != 1 or key in seen:
+        if key in seen:
             return None
         seen = seen | {key}
-        node, alias = bindings[0]
+        found = {self._binding(module, name, node, alias, seen) for node, alias in bindings}
+        return found.pop() if len(found) == 1 else None
+
+    def _binding(self, module, name, node, alias, seen):
         if isinstance(node, ast.Import):
             dotted = alias.name if alias.asname else alias.name.split(".")[0]
             inside = self.find(module, 0, alias.name)
             return Symbol(package=tuple(dotted.split("."))) if inside else Symbol(external=dotted)
         if isinstance(node, ast.ImportFrom):
+            inner = self.submodule(module, node, alias.name)
+            if inner:
+                return Symbol(package=self.dotted(inner))
             target = self.find(module, node.level, node.module or "", node)
             if target is None:
                 return Symbol(external=f"{node.module}.{alias.name}")
@@ -314,16 +348,28 @@ class App:
             return Symbol(external=f"typing.{name}")
         return Symbol(external=f"builtins.{name}") if hasattr(builtins, name) else None
 
+    def dotted(self, path):
+        """The dotted name of the module at `path`, split."""
+        parts = path.relative_to(self.root).with_suffix("").parts
+        return parts[:-1] if parts[-1] == "__init__" else parts
+
     def relative(self, module, target):
         """`target` as `module` can import it. Codon finds "a.b" only from the app's directory."""
-        parts = list(target.relative_to(self.root).with_suffix("").parts)
-        if parts[-1] == "__init__":
-            parts.pop()
+        parts = self.dotted(target)
         here = module.path.parent.relative_to(self.root).parts
         common = 0
         while common < len(here) and common < len(parts) - 1 and here[common] == parts[common]:
             common += 1
         return "." * (len(here) - common + 1) + ".".join(parts[common:])
+
+
+def _file(place):
+    """The file of a module. Codon prefers its own suffix too."""
+    for suffix in (".codon", ".py"):
+        path = place.with_name(place.name + suffix)
+        if path.is_file():
+            return path
+    return None
 
 
 def is_library(symbol):

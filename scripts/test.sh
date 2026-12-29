@@ -3,19 +3,19 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build
+unit=(app_test.py handlers_test.py loop_test.py parser_test.py)  # Codon compiles these; Python runs the others
 failed=0
 pids=()
 # Compile in parallel, then run one at a time because some tests measure time.
 # Release builds: they are what ships, and what the end-to-end tests use.
-for src in tests/*.codon tests/*_fixture.py examples/*.py; do
-  [ -s "$src" ] || continue
+for src in "${unit[@]/#/tests/}" tests/hello.py tests/*_fixture.py examples/*.py; do
   .codon/bin/codon build -release -o "build/$(basename "${src%.*}")" "$src" & pids+=($!)
 done
 for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
 [ $failed = 0 ] || { echo "FAIL build"; exit 1; }
-for t in tests/*_test.codon; do
-  name=$(basename "$t" .codon)
+for t in "${unit[@]}"; do
+  name=${t%.py}
   if "build/$name"; then echo "PASS $name"; else echo "FAIL $name"; failed=1; fi
 done
-python3 -I tests/e2e_test.py || failed=1
+for t in rewrite_test e2e_test; do python3 -I tests/$t.py || failed=1; done
 exit $failed

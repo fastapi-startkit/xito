@@ -93,7 +93,7 @@ class BareServer(unittest.TestCase):
 
 
 class Connections(unittest.TestCase):
-    """HTTP connection behaviour, against tests/server_fixture.codon."""
+    """HTTP connection behaviour, against tests/server_fixture.py."""
 
     @classmethod
     def setUpClass(cls):
