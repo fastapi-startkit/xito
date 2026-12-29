@@ -2,7 +2,7 @@
 
 XitoAPI is FastAPI's API on top of Xito, compiled to a native binary with Codon.
 
-This is a design only. Text marked **Proposal** has not been decided and needs approval. Everything else is a decision already made or a finding from the feasibility check, which ran a throwaway prototype on Codon 0.20.9 and unmodified Xito, on macOS.
+This is a design only. Text marked **Proposal** has not been decided and needs approval. Everything else is a decision already made or a finding from the feasibility check, which ran a throwaway prototype on Codon 0.20.9 and unmodified Xito, on macOS, or of later experiments on the same setup. Questions still open are listed at the end.
 
 ## Intent
 
@@ -16,7 +16,11 @@ The first version has:
 - typed responses
 - `Depends`
 
-The APIs are the same as FastAPI's. Where Codon makes that impossible, the difference is documented and, where possible, the build fails with a clear message.
+The APIs are the same as FastAPI's.
+
+**Proposal:** "the same" means FastAPI 0.170.2, the latest release when this was written. Behaviour differs between FastAPI releases, so the comparison tests pin it.
+
+Where Codon makes that impossible, the difference is documented and, where possible, the build fails with a clear message.
 
 ```python
 from typing import Annotated
@@ -64,6 +68,8 @@ app.run()
 - Parameter names are only known at run time. They are matched to the path when the app starts, not when it compiles.
 - A dict's values must share a type: `return {"id": 1, "name": "a"}` does not compile.
 - One async handler cannot return different types.
+- When a subclass is passed where its base class is expected, Codon reads the wrong field. See [Model inheritance](#model-inheritance).
+- There is no startup or shutdown hook, in Xito or in this design, so something like a pooled database driver has nowhere to connect once the event loop is running.
 - Build time grows with routes. 10 routes took about 8 s; 100 routes, each with its own model, took about 33 s and made a 2.0 MB binary.
 - As in Xito, blocking work stops every connection. FastAPI runs `def` handlers in a thread pool; XitoAPI has none.
 - As in Xito, workers do not share memory.
@@ -85,10 +91,37 @@ B was chosen because FastAPI code uses both forms widely, and it costs little: a
 This is what the prototype showed to work:
 
 - `@app.get(...)` and the other decorators accept handlers with different signatures, sync or async, into Xito's one route table.
-- Reflection gives each parameter's name, type and default. A name found in the path is a path parameter, a `BaseModel` type is the body, and anything else is a query parameter.
-- `BaseModel` subclasses give their field names, types and defaults. Nested models, `List`, `Optional` and inherited fields work.
+- Reflection gives each parameter's name, type and default.
+- `BaseModel` subclasses give their field names, types and defaults. Nested models, `List` and `Optional` fields work.
 - `response_model` filters the response to its fields, including `List[Model]`.
-- `Depends` works with sync, async, nested and class dependencies, with a per-request cache and `use_cache=False`.
+- `Depends` works with plain functions and classes, sync or async and nested, with a per-request cache and `use_cache=False`.
+
+### Parameters
+
+A parameter is read from:
+
+| Parameter | Source |
+|---|---|
+| name appears in the route's path | path |
+| `Request` | the request itself |
+| `BaseModel`, `List`, `Dict`, or `Optional` of one of these | body |
+| anything else | query |
+
+This is FastAPI's rule, so `ids: list[int]` is a body, and a list query parameter needs `Query()`. The prototype differs: it reads lists of values from the query, and fails to compile `List[Item]` with an internal error.
+
+**Proposal:** more than one body parameter, counting those in dependencies, is a build error. FastAPI instead expects each one under its own name in the body.
+
+### Dependencies
+
+**Proposal:** `Depends` accepts functions, classes, functions returned by a factory (`Depends(require("admin"))`), bound methods and objects with `__call__`. The prototype compiles only the first two. The others need more code, not a different compiler: as default values they can be read back and called.
+
+The cache key is the callable's type together with the bytes of its value. In an experiment this told apart two functions, two closures from one factory, the same method of two objects and two instances, and stayed the same for one callable. Two closures holding the very same values may share a key. A class is keyed by its type.
+
+As in FastAPI, `use_cache=False` calls the dependency again and does not replace the cached value.
+
+A dependency whose own parameters fail validation is not called, and neither is anything that needs its result. Its errors are reported with all the others. A failed dependency is not cached, so, as in FastAPI, using it twice lists its errors twice.
+
+Errors are listed as FastAPI lists them: those of dependencies first, then the function's own path, query and body errors.
 
 ### The build rewrite
 
@@ -97,18 +130,51 @@ Codon rejects two forms, so `xito build` rewrites them before compiling:
 - `x: Annotated[T, Depends(f)]` is rejected with "cannot use calls in type signatures". It becomes `x: T = Depends(f)`.
 - `async def h() -> Item` is rejected because Codon expects `Coroutine[Item]`. The return annotation is removed.
 
-**Proposals** for the rewrite:
+**Proposals** for return annotations. FastAPI uses a handler's return annotation as its `response_model`, so the rewrite takes it from sync and async handlers alike. Only removing it would send fields that FastAPI hides. A `response_model` given in the decorator wins.
 
-- **Keep the response model.** FastAPI uses the return annotation as `response_model`. So the rewrite moves it into the decorator when `response_model` is not given, rather than only removing it. Otherwise fields that FastAPI hides would be sent.
-- **Parameter order.** Codon rejects a parameter without a default after one with a default, which the `Annotated` change can produce. The rewrite moves defaulted parameters last. Code that calls a handler directly by position is affected, and errors must still be listed in the original order.
+| Annotation | Rewrite |
+|---|---|
+| a model, `List` of a model, or a plain value such as `int` | moved to `response_model` |
+| `Optional[X]` | moved to `response_model`, and each `return` is wrapped, see below |
+| `Response` and its kinds, `None`, `dict` | removed |
+| anything else | build error |
+
+Without its annotation, a function that returns `None` on one path and an `Item` on another does not compile, and neither `-> Coroutine[Optional[Item]]` nor returning `Optional[Item](...)` fixes it. Wrapping every value in a small class that holds an `Optional[Item]` does compile. The rewrite does that, including for a bare `return` and the end of the function, and the framework unwraps it. Code that calls the handler or dependency directly gets the wrapper. Other async functions that return an `Optional` still do not compile.
+
+**Proposals** for the rest of the rewrite:
+
+- **Parameter order.** Codon rejects a parameter without a default after one with a default, which the `Annotated` change can produce. The rewrite moves defaulted parameters last, in handlers, dependencies and `__init__`. Code that calls these directly by position is affected, and errors must still be listed in the original order.
 - **Aliases.** `DbDep = Annotated[Database, Depends(get_db)]`, often kept in a `dependencies.py`, is supported across the app's own modules. An `Annotated` the rewrite cannot resolve is a build error.
 - **Line numbers.** Edit the source text in place and keep the number of lines the same, instead of regenerating the file from its syntax tree. In compiler messages, map the temporary file's path back to the original. Columns on edited lines may differ.
-- **Files.** Rewrite copies of every module in the app's directory into a temporary directory and compile there, leaving the sources untouched.
-- **Scope.** Only apps that import `xitoapi` are rewritten. A file that Python cannot parse is copied unchanged, so Codon reports the error.
+- **Files.** Copy the directory of the app file into a temporary directory and compile there, leaving the sources untouched. Skip virtual environments, hidden directories and `build/`. `.py` files are rewritten; `.codon` and data files are copied as they are. Installed packages are not compiled.
+- **Scope.** The rewrite runs if any of those `.py` files imports `xitoapi` or one of its submodules. A file that Python cannot parse is copied unchanged, so Codon reports the error.
+
+### Model inheritance
+
+Codon puts a subclass's own fields before the inherited ones, and code that expects the base class reads by position:
+
+```python
+class UserBase(BaseModel):
+    name: str
+
+class UserIn(UserBase):
+    password: str
+
+def user() -> UserBase:
+    return UserIn("Ada", "hunter2")
+
+user().name    # "hunter2"
+```
+
+This happens in the app's own code, through a return value, an argument or an item appended to a `List[UserBase]`, so copying fields when the response is written is too late. FastAPI apps use this shape to hide passwords, so it must not reach production.
+
+**Proposal:** the rewrite flattens model inheritance. It copies the base class's fields, first, and its methods into the subclass, which then derives from `BaseModel` directly. Codon no longer treats a `UserIn` as a `UserBase`, so returning a `UserIn` as a `UserBase` no longer compiles. The rewrite removes a handler's return annotation, and the response is then filtered by field name, as in FastAPI. Code that relies on passing a subclass stops compiling, and a base class the rewrite cannot resolve, or a method that uses `super()`, is a build error. Plain `codon build` does not flatten, so it would have to reject model inheritance; how to detect that has not been tried.
+
+The alternative is to make model inheritance a build error. It is simpler and rules out a common FastAPI pattern.
 
 ### Package
 
-**Proposal:** `xitoapi/` is a second package in this repository, beside `xito/`, shipped by the same `pip install xito`. `xito build` makes both visible to Codon. The rewrite and the Codon code then change together. A separate repository and package would allow separate releases, but would need versions of the two kept compatible.
+**Proposal:** `xitoapi/` is a second package in this repository, beside `xito/`, shipped by the same `pip install xito`. Both `pyproject.toml` and `xito/cli.py` must add it: the first to install it, the second to show it to Codon. The rewrite and the Codon code then change together. A separate repository and package would allow separate releases, but would need versions of the two kept compatible.
 
 **Proposal:** the app class is `XitoAPI`, as `Starlette` is `Xito` in Xito. `BaseModel`, `Depends` and `HTTPException` are imported from `xitoapi`.
 
@@ -116,9 +182,13 @@ Codon rejects two forms, so `xito build` rewrites them before compiling:
 
 ### Changes to Xito
 
-**Proposal:** FastAPI answers 404, 405 and `HTTPException` with `{"detail": ...}`. Xito's router turns these into plain text itself, so Xito needs a way for XitoAPI to replace that response. Xito's own behaviour stays the same.
+**Proposal:** FastAPI answers 404, 405 and `HTTPException` with `{"detail": ...}`. Xito turns `HTTPException` into plain text in two places: `Router.handle`, and `Xito.handle` for middleware. `Router` gets a field holding the function that does this, `error_response` by default, and both places call it. XitoAPI puts its own function there. Xito's behaviour stays the same.
 
-**Proposal:** `GET` routes do not answer `HEAD` in XitoAPI, matching FastAPI. Xito adds `HEAD`, matching Starlette.
+**Proposal:** `xitoapi.HTTPException` is a subclass of `xito.exceptions.HTTPException`, so Xito catches it. The base class gets one optional field, `detail_json`. FastAPI allows any JSON as `detail`: a string is stored in `detail` as now, and anything else is encoded into `detail_json`, with `detail` left as the status phrase. So, unlike FastAPI, `e.detail` does not return a dict or list that was raised. An experiment confirmed that fields set by a subclass are readable where the base class is caught.
+
+**Proposal:** for 405, FastAPI's `Allow` lists the methods of the first route that matches the path, and Xito's lists those of every route. XitoAPI follows FastAPI, which needs a setting on `Router`.
+
+`HEAD` needs no change: FastAPI 0.170.2 answers it on `GET` routes, as Xito does. Older releases such as 0.115.0 answer 405.
 
 ## Gaps in the prototype to close
 
@@ -127,29 +197,46 @@ None of these is a known Codon limit.
 | Case | Prototype | Required (as FastAPI) |
 |---|---|---|
 | Invalid JSON | 500 | 422, `json_invalid` |
+| Empty body | 500 | 422, `missing`, `loc` `["body"]` |
+| `2.5` for an `int` | 500 | 422, `int_from_float` |
+| JSON sent as `text/plain` or with no `Content-Type` | parsed | not parsed, 422 |
 | `"2.5"` for a `float` | rejected | accepted |
 | `HTTPException` | plain text | `{"detail": ...}` |
 | Mutable defaults | shared unless copied | each request gets a copy |
-| Inherited fields | subclass's own first | base class's first |
-| Query and body errors | parameter order | query errors first |
+| Inherited fields | subclass's own first, and see above | base class's first |
+| Order of errors | parameter order | dependencies, path, query, body |
 
-Two more were found by reading the prototype, after the feasibility check:
+Reading the prototype also showed that:
 
-- The dependency cache is keyed by the function's type. Codon gives two functions with the same signature the same type, as it does the same method of two objects, so one dependency could receive the other's cached value. The key must identify the function and its object.
-- A dependency is still called when its own parameters failed validation, with placeholder values that are null for classes. It must be skipped.
+- its dependency cache is keyed by type, so two closures from one factory, or one method of two objects, would share an entry
+- `use_cache=False` replaces the cached value
+- a dependency is still called when its own parameters failed validation, with placeholder values that are null for classes
 
 More broadly, values should be converted as Pydantic does by default, for example `"2"` to an `int`, and a number with a fraction rejected for an `int`.
 
 ## Testing
 
-**Proposal:** as `tests/starlette_compat.py` does for Xito, one app is built with XitoAPI and also run with a pinned real FastAPI. The same requests go to both, and status codes and bodies must match. This covers the 422 `type`, `loc`, `msg`, `input` and order.
+**Proposal:** as `tests/starlette_compat.py` does for Xito, one app is built with XitoAPI and also run with FastAPI 0.170.2. The same requests go to both, and status codes and bodies must match. This covers the 422 `type`, `loc`, `msg`, `input` and order.
 
-The first version must pass on macOS and Linux. The prototype has not run on Linux.
+**Proposal:** the first version must pass on macOS and Linux. The prototype has not run on Linux.
 
 ## Left to the builder
 
 - Module layout inside `xitoapi/`.
 - The wording of build errors.
 - How compile-time parameter information becomes the per-route code.
-- How `HTTPException` carries a `detail` that is not a string, which FastAPI allows and Xito's class does not.
 - How to return an `Optional` value from an async handler. Returning an `Optional` variable from an async function failed to compile.
+
+## Open questions
+
+1. Which FastAPI version is the target? This design proposes 0.170.2.
+2. Which of these are in the first version? None is included or excluded yet:
+   - `dependencies=[...]` on routes and on the app
+   - `Depends()` with no argument
+   - `Response` and `BackgroundTasks` parameters
+   - lifespan and startup events, without which pooled drivers cannot connect
+   - middleware such as CORS
+   - `model_dump` and `model_validate`
+   - which route methods and decorator arguments exist
+3. Is it acceptable to leave out `Query`, `Header`, `Path` and `APIRouter`, given the goal of the same APIs? Without `Query` there are no list query parameters.
+4. Model inheritance: flatten it as proposed, or ban it?
