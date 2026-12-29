@@ -2,7 +2,7 @@
 and rejects what the first version of XitoAPI leaves out."""
 import ast
 
-from .models import lineage, unquoted
+from .models import check_type, empty, lineage, unquoted
 from .modules import FUNCTIONS, end, start
 
 EXPORTS = {"BaseModel", "Depends", "HTMLResponse", "HTTPException", "JSON", "JSONResponse",
@@ -65,7 +65,7 @@ class Rewriter:
         if symbol.external in RESPONSES:
             return _Type("response")
         return _Type({"builtins.int": "scalar", "builtins.float": "scalar", "builtins.str": "scalar",
-                      "builtins.bool": "scalar", "builtins.list": "list", "typing.List": "list",
+                      "builtins.bool": "scalar", "builtins.list": "bare list", "typing.List": "bare list",
                       "builtins.dict": "bare dict", "typing.Dict": "bare dict", "typing.Any": "any",
                       "xitoapi.JSON": "any", "xitoapi.Request": "request"}.get(symbol.external, ""))
 
@@ -234,8 +234,10 @@ class Rewriter:
                     continue
                 if argument.annotation is None:
                     raise module.error(argument, f"{function.name}: the parameter {argument.arg} needs a type")
+                if annotated is None:
+                    check_type(self.app, module, argument.arg, unquoted(argument.annotation), default, argument)
                 kind = self._kind(module, argument.annotation, function)
-                if marker is None and kind in ("model", "list", "dict", "bare dict") \
+                if marker is None and kind in ("model", "list", "dict") \
                         and f"{{{argument.arg}}}" not in (path or ""):
                     found.setdefault(argument.arg, (module, argument))
                     if len(found) > 1:
@@ -289,11 +291,6 @@ class Rewriter:
                 if node not in self.used and self.external(module, node) == "typing.Annotated":
                     raise module.error(node, "this use of Annotated is not supported; use it for a parameter, "
                                              "or as 'Name = Annotated[...]' at the top of a module")
-            for call in module.nodes(ast.Call):
-                if self.marker(module, call) == "Query":
-                    for value in [*call.args, *(k.value for k in call.keywords if k.arg == "default")]:
-                        if _default(value) != ast.unparse(value):
-                            module.replace(start(value), end(value), _default(value))
             self._imports(module)
             if module in self.helpers:
                 names = ", ".join(sorted(self.helpers[module].values()))
@@ -330,7 +327,7 @@ class Rewriter:
                         raise module.error(argument, f"{argument.arg}: write the default after Annotated[...], "
                                                      "not inside its Query")
                     if default is not None:
-                        marker = f"{self.helper(module, 'with_default')}({marker}, {_default(default)})"
+                        marker = f"{self.helper(module, 'with_default')}({marker}, {_default(default, ast.parse(text, mode='eval'))})"
                 elif default is not None:
                     raise module.error(argument, f"{argument.arg}: a Depends parameter cannot have a default")
                 first = argument.annotation.lineno, argument.annotation.col_offset
@@ -346,11 +343,18 @@ class Rewriter:
                 if plain != ast.unparse(argument.annotation):
                     module.replace((argument.annotation.lineno, argument.annotation.col_offset),
                                    end(argument.annotation), plain)
+                if default is not None and self.marker(module, default) == "Query":
+                    self._query_default(module, default, unquoted(argument.annotation))
             if default is not None:
                 defaulted = True
             elif defaulted and required:
                 module.insert(end(argument), f" = {self.helper(module, 'Required')}()")
         self._returns(module, function)
+
+    def _query_default(self, module, call, annotation):
+        for value in [*call.args, *(k.value for k in call.keywords if k.arg == "default")]:
+            if _default(value, annotation) != ast.unparse(value):
+                module.replace(start(value), end(value), _default(value, annotation))
 
     def _declare_fields(self, module, cls):
         """Codon makes a class generic, with no type of its own, by a field that only __init__ has."""
@@ -526,9 +530,11 @@ class Rewriter:
         return f"from {dots} import {last} as {name}"
 
 
-def _default(value):
-    """The source of a default inside Query. Codon gives a bare None there no type."""
-    return "NoneType()" if isinstance(value, ast.Constant) and value.value is None else ast.unparse(value)
+def _default(value, annotation):
+    """The source of a default inside Query. Codon gives a bare None, [] or {} there no type."""
+    if isinstance(value, ast.Constant) and value.value is None:
+        return "NoneType()"
+    return empty(value, annotation) or ast.unparse(value)
 
 
 def _lines(module, node, statements):
@@ -547,10 +553,10 @@ def _own_nodes(function):
     """The nodes in the body of `function` without those of functions inside it."""
     waiting = list(function.body)
     while waiting:
-        node = waiting.pop()
+        node = waiting.pop(0)
         yield node
         if not isinstance(node, (*FUNCTIONS, ast.Lambda, ast.ClassDef)):
-            waiting += ast.iter_child_nodes(node)
+            waiting[:0] = ast.iter_child_nodes(node)
 
 
 def _first_statement(module):

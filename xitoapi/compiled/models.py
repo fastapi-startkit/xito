@@ -186,7 +186,7 @@ def _read_bool(value: JSON, loc: Loc, errors: Errors) -> bool:
         return value.as_bool()
     if value.is_str():
         return _bool(value.as_str(), loc, errors)
-    if value.is_number() and _whole(value.as_float()):
+    if value.is_number() and (value.kind == "int" or _whole(value.as_float())):
         number = value.as_float()
         if number != 0.0 and number != 1.0:
             errors.add("bool_parsing", loc, "Input should be a valid boolean, unable to interpret input", value)

@@ -197,6 +197,9 @@ class Models(Case):
                 ("from typing import ClassVar\nclass A(BaseModel):\n    x: ClassVar[int] = 1", "ClassVar", 3),
                 ("class A(BaseModel):\n    x: Annotated[int, 1]", "Annotated", 2),
                 ("class A(Item): pass\nisinstance(1, Item)", "would be False for its subclasses", 2),
+                ("class A(BaseModel):\n    x: Optional[dict]", "x: dict needs the types inside it", 2),
+                ("class A(BaseModel):\n    x: Dict[str, List]", "x: List needs the types inside it", 2),
+                ("class A(BaseModel):\n    x: int = None", "x: write Optional[int]", 2),
                 ("def f():\n    class A(BaseModel): x: int\n    return A\nX = f()\nclass B(X): pass", "cannot tell", 5)):
             with self.subTest(text):
                 self.fails(text, message, line)
@@ -232,7 +235,7 @@ async def f(é: int, db: int = Depends(get_db), n: int = _xito_Required(),  # é
     def test_handler_annotations(self):
         for annotation, model in {"Item": "Item", "List[Item]": "List[Item]", "int": "int", '"Item"': "Item",
                                   "list[Item]": "list[Item]", "Dict[str, int]": "Dict[str, int]",
-                                  "dict": None, "None": None, "JSONResponse": None}.items():
+                                  "dict": None, "list": None, "None": None, "JSONResponse": None}.items():
             for kind in ("def", "async def"):
                 with self.subTest(annotation, kind=kind):
                     out = self.body(f'@app.get("/")\n{kind} f() -> {annotation}: return x\n')
@@ -276,6 +279,30 @@ def other() -> Optional[int]: return 1
         self.assertEqual(self.body("class S:\n    async def f(self) -> int: return 1\n    def g(self) -> int: return 1\n"),
                          "class S:\n    async def f(self) : return 1\n    def g(self) -> int: return 1\n")
 
+    def test_defaults_inside_query_have_a_type(self):
+        self.assertEqual(self.body(
+            "def f(a: List[int] = Query([]), b: Optional[int] = Query(default=None), "
+            "c: Annotated[List[str], Query()] = []): pass\n"),
+            "def f(a: List[int] = Query(List[int]()), b: Optional[int] = Query(default=NoneType()), "
+            "c: List[str] = _xito_with_default(Query(), List[str]())): pass\n")
+
+    def test_called_by_position(self):
+        self.assertEqual(self.body('@app.get("/")\ndef f(a: int = 1, *, b: str): pass\n').split("\n")[1],
+                         "def f(a: int = 1,  b: str = _xito_Required()): pass")
+
+    def test_fields_of_a_dependency_are_declared(self):
+        self.assertEqual(self.body("""\
+            class D:
+                z: int
+                def __init__(self, a: Annotated[str, Query()], b: Optional["int"] = None):
+                    self.a, n = a, 1
+                    self.a = a
+                    self.b = b
+                    self.n = 0
+                    self.z = 1
+            def f(d: Annotated[D, Depends(D)]): pass
+            """).split("\n")[1], "    a: str~    b: Optional[int]~    n: int~    z: int")
+
     def test_strings_keep_their_text(self):
         text = 'T = """\n@app.get("/")\nasync def f() -> int: x\n"""\n'
         self.assertEqual(self.body(text), text)
@@ -285,7 +312,7 @@ def other() -> Optional[int]: return 1
         self.body('def d(a: Item): pass\n@app.post("/")\ndef f(a: Item, x=Depends(d)): pass')
         for text in ('@app.post("/")\ndef f(a: Item, b: List[int]): pass',
                      'def d(b: Optional[Item]): pass\n@app.post("/")\ndef f(a: Item, x=Depends(d)): pass',
-                     'class D:\n    def __init__(self, b: dict): pass\n@app.post("/")\n'
+                     'class D:\n    def __init__(self, b: Dict[str, int]): pass\n@app.post("/")\n'
                      "def f(a: Item, x: Annotated[D, Depends()]): pass"):
             with self.subTest(text):
                 self.fails(text, "a second body parameter")
@@ -310,6 +337,10 @@ def other() -> Optional[int]: return 1
                 ('@app.on_event("shutdown")\ndef f(): pass', 'only "startup"', 1),
                 ('@app.get("/", tags=["a"])\ndef f(): pass', "get(tags=...) is not supported", 1),
                 (route + "def f(x): pass", "the parameter x needs a type", 2),
+                (route + "def f(x: dict): pass", "x: dict needs the types inside it", 2),
+                (route + "def f(x: str = None): pass", "x: write Optional[str]", 2),
+                ("class D:\n    def __init__(self):\n        self.x = []\n" + route + "def f(d=Depends(D)): pass",
+                 "add 'x: <its type>' to the body of the class D", 3),
                 (route + "def f(*x): pass", "* and ** parameters", 2),
                 (route + "def f(x: int = Depends()): pass", "needs a class as the type of x", 2),
                 (route + "def f() -> tuple: pass", "tuple is not supported as a response type", 1),

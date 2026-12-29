@@ -70,6 +70,7 @@ class _Model:
             symbol = app.resolve(module, part, node) if isinstance(part, (ast.Name, ast.Attribute)) else None
             if symbol and symbol.external in ("typing.ClassVar", "typing.Annotated"):
                 raise module.error(node, f"model {cls.name}: {ast.unparse(part)} is not supported in a field")
+        check_type(app, module, name, annotation, node.value, node)
         self.fields[name] = node
 
     def _method(self, app, module, cls, node):
@@ -101,6 +102,23 @@ def unquoted(annotation):
             return self.generic_visit(node)
 
     return Unquote().visit(copy.deepcopy(annotation))
+
+
+def check_type(app, module, name, annotation, default, at):
+    """Rejects what Pydantic accepts but has no single type in Codon."""
+    inside = {part.value for part in ast.walk(annotation) if isinstance(part, ast.Subscript)}
+    for part in ast.walk(annotation):
+        if part in inside or not isinstance(part, (ast.Name, ast.Attribute)):
+            continue
+        kind = (getattr(app.resolve(module, part, at), "external", None) or "").rpartition(".")
+        if kind[0] in ("builtins", "typing") and kind[2] in ("dict", "Dict", "list", "List"):
+            example = "Dict[str, int], or JSON for any value" if kind[2].lower() == "dict" else \
+                "List[int], or List[JSON] for any values"
+            raise module.error(at, f"{name}: {ast.unparse(part)} needs the types inside it, such as {example}")
+    if isinstance(default, ast.Constant) and default.value is None:
+        meaning = app.resolve(module, annotation, at) if isinstance(annotation, ast.Name) else None
+        if meaning and meaning.external in ("builtins.int", "builtins.float", "builtins.str", "builtins.bool"):
+            raise module.error(at, f"{name}: write Optional[{annotation.id}] for a value that can be None")
 
 
 def _code(module, node):
@@ -184,7 +202,7 @@ class _Copy:
         return node
 
 
-def _empty(node, annotation):
+def empty(node, annotation):
     """An empty list or dict default with its type, which Codon loses in another module."""
     kinds = {ast.List: ("List", "list"), ast.Dict: ("Dict", "dict")}.get(type(node))
     if kinds and not (node.elts if isinstance(node, ast.List) else node.keys):
@@ -243,9 +261,9 @@ def _flatten(app, module, cls, chain, imported):
         value = f"_xito_own({name})"
         if node.value is not None:
             typed = copier.copy(unquoted(node.annotation), source, base)
-            empty = _empty(node.value, typed)
-            default = empty or _code(source, copier.copy(node.value, source, base))
-            if not empty and at_module_level and not _is_scalar(node.value):
+            typed_empty = empty(node.value, typed)
+            default = typed_empty or _code(source, copier.copy(node.value, source, base))
+            if not typed_empty and at_module_level and not _is_scalar(node.value):
                 shared = f"_xito_{cls.name}_{name}"
                 before.append(f"{shared}: {annotation} = {default}")
                 default, value = shared, f"_xito_own({name}, {shared})"

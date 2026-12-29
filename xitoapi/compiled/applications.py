@@ -73,7 +73,7 @@ class _Endpoint:
         if not _is_json(request.headers.get("content-type", "")):
             return JSON(raw.decode())
         try:
-            return _json.loads(raw.decode())
+            return _json.loads(raw.removeprefix(b"\xef\xbb\xbf").decode())
         except _json.JSONDecodeError as e:
             raise e
         except Exception:
@@ -111,7 +111,6 @@ class _Register:
     def __call__(self, fn):
         names = [part.partition("}")[0].partition(":")[0] for part in self.path.split("{")[1:]]
         self.app.add_route(self.path, _Endpoint[M, type(fn)](fn, names, self.status_code).call, [self.method])
-        self.app.routes[-1].methods = [self.method]  # FastAPI does not answer HEAD
         return fn
 
 class _Hook:

@@ -32,7 +32,7 @@ def path_values(i: int, f: float, b: bool, s: str, request: Request):
 
 
 @app.get("/query")
-async def query_values(s: str, i: int = 5, f: float = 1, b: bool = False, o: Optional[int] = None,
+async def query_values(s: str, i: int = 5, f: float = 1.0, b: bool = False, o: Optional[int] = None,
                        accent: Annotated[Optional[str], Query(alias="é")] = None,
                        tags: Annotated[List[int], Query(alias="tag")] = [7],
                        more: Optional[List[str]] = Query(None), last: "int | None" = Query(default=3)) -> str:
