@@ -8,10 +8,11 @@ failed=0
 pids=()
 # Compile in parallel, then run one at a time because some tests measure time.
 # Release builds: they are what ships, and what the end-to-end tests use.
-for src in "${unit[@]/#/tests/}" tests/hello.py tests/*_fixture.py examples/*.py; do
+for src in "${unit[@]/#/tests/}" tests/hello.py tests/*_fixture.py examples/todo.py; do
   .codon/bin/codon build -release -o "build/$(basename "${src%.*}")" "$src" & pids+=($!)
 done
 python3 -m xito_cli build -o build/xitoapi_app tests/xitoapi_app/app.py & pids+=($!)
+python3 -m xito_cli build examples/shop.py & pids+=($!)
 for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
 [ $failed = 0 ] || { echo "FAIL build"; exit 1; }
 for t in "${unit[@]}"; do

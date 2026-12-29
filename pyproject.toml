@@ -5,7 +5,7 @@ description = "An async web framework with Starlette's API, compiled to a native
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-keywords = ["codon", "web", "framework", "async", "http", "server", "starlette"]
+keywords = ["codon", "web", "framework", "async", "http", "server", "starlette", "fastapi"]
 authors = [{ name = "Bedram Tamang" }]
 requires-python = ">=3.10"
 classifiers = [
