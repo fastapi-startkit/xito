@@ -34,16 +34,50 @@ def codon():
     return home / "bin" / "codon"
 
 
+def _problem(name, stdlib):
+    """Returns why Codon cannot be shown this module, or None."""
+    if not name.isidentifier():
+        return f"'{name}' is not the name of a top-level module"
+    if name == "xito" or (stdlib / name).exists() or (stdlib / f"{name}.codon").exists():
+        return f"its module '{name}' would hide the one in Xito or Codon"
+    try:
+        spec = importlib.util.find_spec(name)
+    except ValueError:  # such as __main__
+        spec = None
+    if spec is None:
+        return f"its module '{name}' is not installed"
+    if spec.submodule_search_locations is None:
+        return f"its module '{name}' is a file, not a directory"
+    if len(spec.submodule_search_locations) != 1:
+        return f"its module '{name}' is in more than one directory"
+
+
+def packages(stdlib):
+    """Returns the directory of each installed package made for Xito, by module name.
+
+    Skips those it cannot use, because the app may not need them.
+    """
+    found = {}
+    for entry in importlib.metadata.entry_points(group="xito.packages"):
+        name = entry.value.partition(":")[0].strip()
+        if problem := _problem(name, stdlib):
+            print(f"xito: skipped the package {entry.dist.name}: {problem}", file=sys.stderr)
+        else:
+            found[name] = importlib.util.find_spec(name).submodule_search_locations[0]
+    return found
+
+
 def build(file, output):
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         # Show Codon only Xito and the packages made for it, not the Python
         # packages installed next to them.
         os.symlink(pathlib.Path(__file__).resolve().parent, f"{tmp}/xito")
-        for name in sorted({entry.value for entry in importlib.metadata.entry_points(group="xito.packages")}):
-            os.symlink(importlib.util.find_spec(name).submodule_search_locations[0], f"{tmp}/{name}")
+        compiler = codon()
+        for name, directory in packages(compiler.parent.parent / "lib" / "codon" / "stdlib").items():
+            os.symlink(directory, f"{tmp}/{name}")
         path = os.pathsep.join(filter(None, [tmp, os.environ.get("CODON_PATH")]))
-        return subprocess.run([codon(), "build", "-release", "-o", output, file],
+        return subprocess.run([compiler, "build", "-release", "-o", output, file],
                               env={**os.environ, "CODON_PATH": path}).returncode
 
 

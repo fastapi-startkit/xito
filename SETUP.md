@@ -144,6 +144,8 @@ Not available yet: `Mount`, `HTTPEndpoint`, `url_for`, `exception_handlers`, `li
 xitosql = "xitosql"
 ```
 
+The module must be a directory of its own, and its name must not be that of Xito or a Codon module. The files an app imports from it need the `.codon` suffix, because Codon finds no other there. A package that does not fit is skipped with a warning.
+
 ## Limits
 
 Times are approximate, since they are checked once a second.
