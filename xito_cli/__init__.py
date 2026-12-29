@@ -70,20 +70,32 @@ def _compile(file, output, release, library, names=()):
     return done.returncode
 
 
+def _prepare(entry, file, tmp, library):
+    """Runs a package's entry point. build() describes the result."""
+    try:
+        return entry.load()(file, tmp, library)
+    except BuildError:
+        raise
+    except Exception as error:
+        raise BuildError(f"xito: the build plugin '{entry.name}' of the package {entry.dist.name} failed: "
+                         f"{type(error).__name__}: {error}") from error
+
+
 def build(file, output, release=True):
     """Compiles an app and returns Codon's exit code.
 
     An installed package can change the app first, with an entry point in the group
     "xito.build". It is called with the app's file, a directory for its own files, and the
     directory that Codon imports from. It returns None if the app does not concern it, else
-    the file to compile and pairs of a changed file and the name to show for it in errors."""
+    the file to compile and pairs of a changed file and the name to show for it in errors.
+    If several are installed, the first that does not return None is used."""
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp).resolve()
         library = _library(tmp)
-        for plugin in entry_points(group="xito.build"):
-            changed = plugin.load()(file, tmp, library)
-            if changed:
+        for entry in entry_points(group="xito.build"):
+            changed = _prepare(entry, file, tmp, library)
+            if changed is not None:
                 return _compile(changed[0], output, release, library, changed[1])
         return _compile(file, output, release, library)
 

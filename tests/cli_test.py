@@ -91,6 +91,17 @@ class Command(unittest.TestCase):
         done = self.xito("build", "app.py")
         self.assertEqual((done.returncode, done.stderr), (1, "app.py:1: error: refused\n"))
 
+    def test_a_broken_plugin_stops_the_build_with_its_name(self):
+        self.write({"app.py": "print(1)\n", "raises.py": "def prepare(file, tmp, library):\n    raise KeyError('x')\n",
+                    "gone-1.dist-info/METADATA": "Metadata-Version: 2.1\nName: gone\nVersion: 1\n"})
+        for value, reason in (("gonepkg:prepare", "No module named 'gonepkg'"), ("raises:prepare", "KeyError: 'x'")):
+            with self.subTest(value):
+                self.write({"gone-1.dist-info/entry_points.txt": f"[xito.build]\nhook = {value}\n"})
+                done = self.xito("check", "app.py")
+                self.assertEqual(done.returncode, 1)
+                self.assertRegex(done.stderr, r"\Axito: the build plugin 'hook' of the package gone failed: .*\n\Z")
+                self.assertIn(reason, done.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
