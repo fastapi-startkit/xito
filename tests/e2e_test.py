@@ -7,6 +7,7 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -394,6 +395,59 @@ class Startup(unittest.TestCase):
                 self.assertEqual(r.returncode, 3)
                 self.assertIn(b"startup failed: ValueError: no database", r.stderr)
                 self.assertRaises(ConnectionRefusedError, connect, port)
+
+
+class Shutdown(unittest.TestCase):
+    """tests/shutdown_fixture.py"""
+
+    def serve_and_wait_workers(self, port, workers, log_path, extra=()):
+        proc = start([ROOT / "build/shutdown_fixture", str(port), str(workers), str(log_path), *extra], port)
+        self.addCleanup(stop, proc)
+        seen = set()
+        deadline = time.monotonic() + 10
+        while len(seen) < workers and time.monotonic() < deadline:
+            with connect(port) as s, s.makefile("rb") as f:
+                s.sendall(GET)
+                seen.add(read_response(f)[2].decode())
+        self.assertEqual(len(seen), workers)
+        return proc, seen
+
+    def test_hooks_run_in_order_on_sigint_and_sigterm(self):
+        for workers in (1, 3):
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                with self.subTest(workers=workers, sig=sig.name):
+                    port = free_port()
+                    with tempfile.TemporaryDirectory() as tmp:
+                        log = pathlib.Path(tmp) / "shutdown.log"
+                        proc, pids = self.serve_and_wait_workers(port, workers, log)
+                        proc.send_signal(sig)
+                        self.assertEqual(proc.wait(timeout=5), 0)
+                        entries = {}
+                        for line in log.read_text().splitlines():
+                            pid, name = line.split(" ", 1)
+                            entries.setdefault(pid, []).append(name)
+                        self.assertEqual(set(entries), pids)
+                        for pid in pids:
+                            self.assertEqual(entries[pid], ["first", "second"])
+
+    def test_failing_hook_is_logged_and_remaining_hooks_still_run(self):
+        for workers in (1, 2):
+            with self.subTest(workers=workers):
+                port = free_port()
+                with tempfile.TemporaryDirectory() as tmp:
+                    log = pathlib.Path(tmp) / "shutdown.log"
+                    proc, pids = self.serve_and_wait_workers(port, workers, log, extra=("fail",))
+                    proc.send_signal(signal.SIGTERM)
+                    _, stderr = proc.communicate(timeout=5)
+                    self.assertEqual(proc.returncode, 0)
+                    self.assertIn(b"shutdown failed: ValueError: cleanup failed", stderr)
+                    entries = {}
+                    for line in log.read_text().splitlines():
+                        pid, name = line.split(" ", 1)
+                        entries.setdefault(pid, []).append(name)
+                    self.assertEqual(set(entries), pids)
+                    for pid in pids:
+                        self.assertEqual(entries[pid], ["second"])
 
 
 class TodoExample(unittest.TestCase):

@@ -5,7 +5,7 @@ import asyncio
 from .loop import IOLoop
 from .parser import (parse, ParsedRequest, Headers, PARSED, NEED_MORE)
 from .sockets import (WOULD_BLOCK, EMFILE, ENFILE, listen_tcp, accept_nb, recv_nb,
-                      send_nb, shutdown_write, close_fd, ignore_sigpipe)
+                      send_nb, shutdown_write, close_fd, ignore_sigpipe, watch_stop_signals)
 from .workers import STARTUP_FAILED, cpu_count, inherited_sockets, supervise
 from C import exit(i32) as _c_exit
 from C import time(cobj) -> int as _c_time
@@ -16,6 +16,7 @@ REQUEST_TIMEOUT = 10.0  # from a request's first byte to its last
 IDLE_TIMEOUT = 5.0      # between requests
 WRITE_TIMEOUT = 30.0    # without the client accepting any data
 LINGER_TIMEOUT = 2.0    # for a client still sending after an error
+DRAIN_TIMEOUT = 5.0     # for in-flight requests to finish during shutdown
 
 _INITIAL_BUFFER: Literal[int] = 8192
 
@@ -148,11 +149,29 @@ class _Server:
     io: IOLoop
     handler: Handler
     connections: Dict[int, _Connection]
+    stopping: bool
+    listener: int
 
     def __init__(self, io: IOLoop, handler: Handler):
         self.io = io
         self.handler = handler
         self.connections = {}
+        self.stopping = False
+        self.listener = -1
+
+    def stop(self):
+        if self.stopping:
+            return
+        self.stopping = True
+        if self.listener >= 0:
+            fd = self.listener
+            self.listener = -1
+            self.io.forget(fd)
+            close_fd(fd)
+        for conn in self.connections.values():
+            if conn.deadline > 0.0:
+                conn.expired = True
+                self.io.forget(conn.fd)
 
     async def send(self, conn: _Connection, data: bytes):
         """Sends everything. Returns False if the client stopped reading."""
@@ -219,7 +238,7 @@ class _Server:
                         response = self.failed(request, e.typename, str(e))
                     except Exception as e:
                         response = self.failed(request, e.typename, str(e))
-                    if not await self.send(conn, response) or not request.keep_alive:
+                    if not await self.send(conn, response) or not request.keep_alive or self.stopping:
                         return
                     start += result.consumed
                     if start == end:
@@ -268,9 +287,11 @@ class _Server:
                 n = recv_nb(fd, buf + end, cap - end)
             wait_first = False
             if n == WOULD_BLOCK:
+                if conn.expired:
+                    return
                 await self.io.wait_readable(fd)
                 if conn.expired:
-                    if end > start:
+                    if end > start and not self.stopping:
                         await self.reject(conn, 408)
                     return
                 continue
@@ -303,50 +324,74 @@ class _Server:
                     self.io.forget(conn.fd)
 
     async def accept_forever(self, listener: int):
-        self.io.create_task(self.sweep())
-        while True:
-            fd = WOULD_BLOCK
-            try:
-                fd = accept_nb(listener)
-            except OSError as e:
-                if e.errno != EMFILE and e.errno != ENFILE:
-                    print(f"accept failed: {e}", file=sys.stderr)
-                await asyncio.sleep(0.1)  # give connections a chance to close
-                continue
-            if fd == WOULD_BLOCK:
-                await self.io.wait_readable(listener)
-            else:
-                conn = _Connection(fd)
-                self.connections[fd] = conn
-                self.io.create_task(self.connection(conn))
+        self.listener = listener
+        sweep = self.io.create_task(self.sweep())
+        try:
+            while not self.stopping:
+                fd = WOULD_BLOCK
+                try:
+                    fd = accept_nb(listener)
+                except OSError as e:
+                    if self.stopping:
+                        break
+                    if e.errno != EMFILE and e.errno != ENFILE:
+                        print(f"accept failed: {e}", file=sys.stderr)
+                    await asyncio.sleep(0.1)  # give connections a chance to close
+                    continue
+                if fd == WOULD_BLOCK:
+                    await self.io.wait_readable(listener)
+                else:
+                    conn = _Connection(fd)
+                    self.connections[fd] = conn
+                    self.io.create_task(self.connection(conn))
+        finally:
+            sweep.cancel()
 
-    async def start(self, listener: int, startup: Startup):
+    async def drain(self):
+        deadline = time() + DRAIN_TIMEOUT
+        while len(self.connections) > 0 and time() < deadline:
+            await asyncio.sleep(0.01)
+
+    async def start(self, listener: int, startup: Startup, shutdown: Startup):
         try:
             await startup()
         except asyncio.CancelledError as e:  # not an Exception
             _startup_failed(e.typename, str(e))
         except Exception as e:
             _startup_failed(e.typename, str(e))
-        await self.accept_forever(listener)
+        if not self.stopping:
+            await self.accept_forever(listener)
+        else:
+            close_fd(listener)
+        await self.drain()
+        try:
+            await shutdown()
+        except asyncio.CancelledError as e:  # not an Exception
+            _shutdown_failed(e.typename, str(e))
+        except Exception as e:
+            _shutdown_failed(e.typename, str(e))
 
 def _startup_failed(error: str, message: str):
     print(f"startup failed: {error}: {message}", file=sys.stderr, flush=True)
     _c_exit(i32(STARTUP_FAILED))
 
+def _shutdown_failed(error: str, message: str):
+    print(f"shutdown failed: {error}: {message}", file=sys.stderr, flush=True)
+
 async def _no_startup() -> Coroutine[NoneType]:
     pass
 
-async def _stop_with_supervisor(io: IOLoop, lifeline: int):
-    await io.wait_readable(lifeline)
-    _c_exit(i32(0))
+async def _stop_on_fd(io: IOLoop, fd: int, server: _Server):
+    await io.wait_readable(fd)
+    server.stop()
 
 def serve(handler: Handler, host: str, port: int, workers: int = 1,
-          startup: Startup = _no_startup):
+          startup: Startup = _no_startup, shutdown: Startup = _no_startup):
     """Serves requests until the process is stopped.
 
     With several workers, each is a separate process; 0 means one per CPU core.
-    Each process runs `startup` before it accepts connections. If that fails,
-    the whole server stops.
+    Each process runs `startup` before it accepts connections, and `shutdown`
+    when stopping. If `startup` fails, the whole server stops.
     """
     if workers < 0:
         raise ValueError(f"invalid number of workers: {workers}")
@@ -354,9 +399,12 @@ def serve(handler: Handler, host: str, port: int, workers: int = 1,
     inherited = inherited_sockets()
     if inherited is not None:
         listener, lifeline = inherited.__val__()
+        sig_fd = watch_stop_signals()
         io = IOLoop()
-        io.create_task(_stop_with_supervisor(io, lifeline))
-        io.run(_Server(io, handler).start(listener, startup))
+        server = _Server(io, handler)
+        io.create_task(_stop_on_fd(io, lifeline, server))
+        io.create_task(_stop_on_fd(io, sig_fd, server))
+        io.run(server.start(listener, startup, shutdown))
         return
     count = workers or cpu_count()
     listener = listen_tcp(host, port)
@@ -364,5 +412,8 @@ def serve(handler: Handler, host: str, port: int, workers: int = 1,
           flush=True)
     if count > 1:
         supervise(listener, count)
+    sig_fd = watch_stop_signals()
     io = IOLoop()
-    io.run(_Server(io, handler).start(listener, startup))
+    server = _Server(io, handler)
+    io.create_task(_stop_on_fd(io, sig_fd, server))
+    io.run(server.start(listener, startup, shutdown))

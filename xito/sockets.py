@@ -13,14 +13,20 @@ from C import setsockopt(i32, i32, i32, cobj, u32) -> i32 as _c_setsockopt
 from C import socketpair(i32, i32, i32, cobj) -> i32 as _c_socketpair
 from C import inet_pton(i32, cobj, cobj) -> i32 as _c_inet_pton
 from C import strerror(i32) -> cobj as _c_strerror
+from C import write(i32, cobj, int) -> int as _c_write
 # The handler is declared as an integer to pass the constant SIG_IGN, which is 1.
 from C import signal(i32, int) -> int as _c_signal
+from C import signal(i32, cobj) -> cobj as _c_signal_handler
+from C import siginterrupt(i32, i32) -> i32 as _c_siginterrupt
 # fcntl is variadic. Linux takes the third argument from the third position, but
 # Apple arm64 passes variadic arguments on the stack. Filling all eight argument
 # registers pushes the ninth argument there, so _fcntl() passes it in both places.
 from C import fcntl(i32, i32, int, int, int, int, int, int, int) -> i32 as _c_fcntl
 
 WOULD_BLOCK: Literal[int] = -1
+
+SIGINT: Literal[int] = 2
+SIGTERM: Literal[int] = 15
 
 EINTR: Literal[int] = 4
 ENFILE: Literal[int] = 23
@@ -79,6 +85,24 @@ def ignore_sigpipe():
     client reset before it was accepted.
     """
     _c_signal(i32(13), 1)
+
+_signal_write_fd = i32(-1)
+
+def _on_stop_signal(sig: i32):
+    if int(_signal_write_fd) >= 0:
+        _c_write(_signal_write_fd, __ptr__(sig).as_byte(), 1)
+
+def watch_stop_signals() -> int:
+    """Installs SIGINT and SIGTERM handlers and returns an fd that becomes readable on signal."""
+    global _signal_write_fd
+    read_fd, write_fd = socket_pair()
+    close_on_exec(read_fd)
+    close_on_exec(write_fd)
+    _signal_write_fd = i32(write_fd)
+    for sig in (SIGINT, SIGTERM):
+        _c_signal_handler(i32(sig), _on_stop_signal.__raw__())
+        _c_siginterrupt(i32(sig), i32(1))
+    return read_fd
 
 def listen_tcp(host: str, port: int) -> int:
     if not 0 <= port <= 65535:

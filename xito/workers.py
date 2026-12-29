@@ -6,8 +6,12 @@ import sys
 import internal.static as static
 from time import sleep, time
 from internal.types.error import _errno
-from .sockets import EINTR, os_error, close_fd, close_on_exec, socket_pair
+from .sockets import EINTR, SIGINT, SIGTERM, os_error, close_fd, close_on_exec, socket_pair
+from C import close(i32) -> i32 as _c_close
 from C import exit(i32) as _c_exit
+from C import kill(i32, i32) -> i32 as _c_kill
+from C import signal(i32, cobj) -> cobj as _c_signal_handler
+from C import siginterrupt(i32, i32) -> i32 as _c_siginterrupt
 from C import getenv(cobj) -> cobj as _c_getenv
 from C import setenv(cobj, cobj, i32) -> i32 as _c_setenv
 from C import unsetenv(cobj) -> i32 as _c_unsetenv
@@ -25,7 +29,24 @@ else:
 
 _ENV = "XITO_WORKER"  # "listener,lifeline" file descriptors
 _RESTART_DELAY = 1.0
+_SHUTDOWN_TIMEOUT = 10.0
+_WNOHANG: Literal[int] = 1
 STARTUP_FAILED = 3  # exit status of a worker that would only fail again
+
+_stopping = False
+_lifeline_ours = i32(-1)
+
+def _close_lifeline():
+    global _lifeline_ours
+    fd = _lifeline_ours
+    if int(fd) >= 0:
+        _lifeline_ours = i32(-1)
+        _c_close(fd)
+
+def _on_supervisor_signal(sig: i32):
+    global _stopping
+    _stopping = True
+    _close_lifeline()
 
 def cpu_count() -> int:
     return max(1, _c_sysconf(i32(_SC_NPROCESSORS_ONLN)))
@@ -86,32 +107,63 @@ class _Program:
         return int(pid)
 
 def supervise(listener: int, count: int):
-    """Starts `count` workers and replaces any that exit. Never returns."""
-    # Nothing is ever sent on the lifeline. It closes when this process ends,
-    # however that happens, which tells the workers to stop.
+    """Starts `count` workers and replaces any that exit. Exits when stopped."""
+    # Nothing is ever sent on the lifeline. It closes when this process ends
+    # or begins shutting down, which tells the workers to stop.
+    global _stopping, _lifeline_ours
+    _stopping = False
     ours, lifeline = socket_pair()
     close_on_exec(ours)
+    _lifeline_ours = i32(ours)
+    for sig in (SIGINT, SIGTERM):
+        _c_signal_handler(i32(sig), _on_supervisor_signal.__raw__())
+        _c_siginterrupt(i32(sig), i32(1))
     _c_setenv(_ENV.c_str(), f"{listener},{lifeline}".c_str(), i32(1))
     program = _Program()
-    missing = count
-    while True:
-        while missing:
+    workers: Set[int] = set()
+    while not _stopping:
+        while not _stopping and len(workers) < count:
             try:
-                program.start()
-                missing -= 1
+                workers.add(program.start())
             except OSError as e:
                 print(e, file=sys.stderr)
                 sleep(_RESTART_DELAY)
+        if _stopping:
+            break
         status = i32(0)
         pid = int(_c_waitpid(i32(-1), __ptr__(status).as_byte(), i32(0)))
         if pid < 0:
             if _errno() == EINTR:
                 continue
             raise os_error(_errno(), "waitpid")
+        workers.discard(pid)
         if int(status) == STARTUP_FAILED << 8:
+            _close_lifeline()
             _c_exit(i32(STARTUP_FAILED))  # the other workers stop too
+        if _stopping:
+            break
         signal = int(status) & 127
         cause = f"signal {signal}" if signal else f"status {int(status) >> 8 & 255}"
         print(f"worker {pid} ended ({cause}); restarting it", file=sys.stderr)
-        missing += 1
         sleep(_RESTART_DELAY)  # do not spin if workers cannot start
+
+    _close_lifeline()
+    close_fd(lifeline)
+    close_fd(listener)
+    deadline = time() + _SHUTDOWN_TIMEOUT
+    while len(workers) > 0:
+        status = i32(0)
+        pid = int(_c_waitpid(i32(-1), __ptr__(status).as_byte(), i32(_WNOHANG)))
+        if pid > 0:
+            workers.discard(pid)
+            continue
+        if pid < 0:
+            if _errno() == EINTR:
+                continue
+            break
+        if time() >= deadline:
+            for pid in workers:
+                _c_kill(i32(pid), i32(9))
+            break
+        sleep(0.01)
+    _c_exit(i32(0))
