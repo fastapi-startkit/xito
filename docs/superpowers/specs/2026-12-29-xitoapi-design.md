@@ -69,7 +69,7 @@ app.run()
 - A dict's values must share a type: `return {"id": 1, "name": "a"}` does not compile.
 - One async handler cannot return different types.
 - When a subclass is passed where its base class is expected, Codon reads the wrong field. See [Model inheritance](#model-inheritance).
-- There is no startup or shutdown hook, in Xito or in this design, so something like a pooled database driver has nowhere to connect once the event loop is running.
+- There is no startup or shutdown hook, in Xito or in this design, so something like a pooled database driver cannot connect before the first request. It could connect on first use, with the `running_loop()` that PR #8 adds.
 - Build time grows with routes. 10 routes took about 8 s; 100 routes, each with its own model, took about 33 s and made a 2.0 MB binary.
 - As in Xito, blocking work stops every connection. FastAPI runs `def` handlers in a thread pool; XitoAPI has none.
 - As in Xito, workers do not share memory.
@@ -94,7 +94,7 @@ This is what the prototype showed to work:
 - Reflection gives each parameter's name, type and default.
 - `BaseModel` subclasses give their field names, types and defaults. Nested models, `List` and `Optional` fields work.
 - `response_model` filters the response to its fields, including `List[Model]`.
-- `Depends` works with plain functions and classes, sync or async and nested, with a per-request cache and `use_cache=False`.
+- `Depends` works with top-level functions and classes, sync or async and nested, with a per-request cache and `use_cache=False`, apart from the gaps below.
 
 ### Parameters
 
@@ -113,9 +113,11 @@ This is FastAPI's rule, so `ids: list[int]` is a body, and a list query paramete
 
 ### Dependencies
 
-**Proposal:** `Depends` accepts functions, classes, functions returned by a factory (`Depends(require("admin"))`), bound methods and objects with `__call__`. The prototype compiles only the first two. The others need more code, not a different compiler: as default values they can be read back and called.
+**Proposal:** in the first version, `Depends` accepts only top-level functions and classes. Functions returned by a factory that use its variables (`Depends(require("admin"))`), bound methods and objects with `__call__` are build errors that say so.
 
-The cache key is the callable's type together with the bytes of its value. In an experiment this told apart two functions, two closures from one factory, the same method of two objects and two instances, and stayed the same for one callable. Two closures holding the very same values may share a key. A class is keyed by its type.
+These carry values. Calling them works, but reflecting on their parameters also returns the carried values, such as `$role` or `self`, under names that are only known at run time. Supporting them has not been tried. An experiment showed that the number of carried values is known at compile time, so they can be rejected with a clear message. It also rejects a function with another function as a parameter's default.
+
+The cache is keyed by the function's or class's own type, which differs between two functions or classes even when their signatures match. Nothing is read from memory to build the key.
 
 As in FastAPI, `use_cache=False` calls the dependency again and does not replace the cached value.
 
@@ -130,16 +132,29 @@ Codon rejects two forms, so `xito build` rewrites them before compiling:
 - `x: Annotated[T, Depends(f)]` is rejected with "cannot use calls in type signatures". It becomes `x: T = Depends(f)`.
 - `async def h() -> Item` is rejected because Codon expects `Coroutine[Item]`. The return annotation is removed.
 
-**Proposals** for return annotations. FastAPI uses a handler's return annotation as its `response_model`, so the rewrite takes it from sync and async handlers alike. Only removing it would send fields that FastAPI hides. A `response_model` given in the decorator wins.
+**Proposals** for return annotations.
 
-| Annotation | Rewrite |
+| Function | Annotation |
+|---|---|
+| handler, sync or async | taken from it, see the next table |
+| any other `async def`: dependency, helper or method | removed |
+| any other `def` | kept |
+
+A handler is a function with a route decorator. FastAPI uses its return annotation as its `response_model`, so the rewrite takes it from sync and async handlers alike. Only removing it would send fields that FastAPI hides. A `response_model` given in the decorator wins.
+
+| Handler annotation | Rewrite |
 |---|---|
 | a model, `List` of a model, or a plain value such as `int` | moved to `response_model` |
 | `Optional[X]` | moved to `response_model`, and each `return` is wrapped, see below |
 | `Response` and its kinds, `None`, `dict` | removed |
 | anything else | build error |
 
-Without its annotation, a function that returns `None` on one path and an `Item` on another does not compile, and neither `-> Coroutine[Optional[Item]]` nor returning `Optional[Item](...)` fixes it. Wrapping every value in a small class that holds an `Optional[Item]` does compile. The rewrite does that, including for a bare `return` and the end of the function, and the framework unwraps it. Code that calls the handler or dependency directly gets the wrapper. Other async functions that return an `Optional` still do not compile.
+Without its annotation, an async function that returns `None` on one path and an `Item` on another does not compile, and neither `-> Coroutine[Optional[Item]]` nor returning `Optional[Item](...)` fixes it. Wrapping every value in a small class that holds an `Optional[Item]` does compile. So in two kinds of function annotated `Optional[X]`, the rewrite wraps every `return`, including a bare one and the end of the function, and the framework unwraps the value:
+
+- handlers
+- async dependencies, such as `async def current_user() -> Optional[User]`
+
+A dependency is a function named in `Depends`. Code that calls one of these directly gets the wrapper. A sync dependency keeps its annotation and needs no wrapper. An async helper or method that returns both `None` and a value still does not compile, and the build error should name it.
 
 **Proposals** for the rest of the rewrite:
 
@@ -168,7 +183,7 @@ user().name    # "hunter2"
 
 This happens in the app's own code, through a return value, an argument or an item appended to a `List[UserBase]`, so copying fields when the response is written is too late. FastAPI apps use this shape to hide passwords, so it must not reach production.
 
-**Proposal:** the rewrite flattens model inheritance. It copies the base class's fields, first, and its methods into the subclass, which then derives from `BaseModel` directly. Codon no longer treats a `UserIn` as a `UserBase`, so returning a `UserIn` as a `UserBase` no longer compiles. The rewrite removes a handler's return annotation, and the response is then filtered by field name, as in FastAPI. Code that relies on passing a subclass stops compiling, and a base class the rewrite cannot resolve, or a method that uses `super()`, is a build error. Plain `codon build` does not flatten, so it would have to reject model inheritance; how to detect that has not been tried.
+**Proposal:** the rewrite flattens model inheritance. It copies the base class's fields, first, and its methods into the subclass, which then derives from `BaseModel` directly. Codon no longer treats a `UserIn` as a `UserBase`, so returning a `UserIn` as a `UserBase` no longer compiles. The rewrite removes a handler's return annotation, and the response is then filtered by field name, as in FastAPI. Code that relies on passing a subclass stops compiling. `isinstance(user_in, UserBase)` still compiles, and silently becomes `False`. Copied methods must still find the names they use from the base class's module. A base class the rewrite cannot resolve, or a method that uses `super()`, is a build error. Plain `codon build` does not flatten, so it would have to reject model inheritance; how to detect that has not been tried.
 
 The alternative is to make model inheritance a build error. It is simpler and rules out a common FastAPI pattern.
 
@@ -208,7 +223,7 @@ None of these is a known Codon limit.
 
 Reading the prototype also showed that:
 
-- its dependency cache is keyed by type, so two closures from one factory, or one method of two objects, would share an entry
+- its dependency cache gives all classes one key, so with `Depends(A)` and `Depends(B)` the second receives the first's value (confirmed with the prototype)
 - `use_cache=False` replaces the cached value
 - a dependency is still called when its own parameters failed validation, with placeholder values that are null for classes
 
@@ -239,4 +254,4 @@ More broadly, values should be converted as Pydantic does by default, for exampl
    - `model_dump` and `model_validate`
    - which route methods and decorator arguments exist
 3. Is it acceptable to leave out `Query`, `Header`, `Path` and `APIRouter`, given the goal of the same APIs? Without `Query` there are no list query parameters.
-4. Model inheritance: flatten it as proposed, or ban it?
+4. Model inheritance: flatten it as proposed, or ban it? Either way, plain `codon build` does neither and can leak hidden fields. Stopping that has not been tried: is it acceptable to support only `xito build`?
