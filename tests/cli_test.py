@@ -54,6 +54,12 @@ class Command(unittest.TestCase):
         self.write({"app.py": "from xito import Xito\napp = Xito()\nprint('built')\n"})
         self.assertEqual(self.output(), "built\n")
 
+    def test_apps_may_have_syntax_of_codon_alone(self):
+        self.install_plugin()
+        self.write({"app.py": "from C import getpid() -> i32\nimport local\nprint(getpid() > 0, local.one())\n",
+                    "local.py": "from C import getppid() -> i32\ndef one():\n    return int(getppid() > 0)\n"})
+        self.assertEqual(self.output(), "True 1\n")
+
     def test_check_makes_no_program(self):
         self.write({"app.py": "print(1)\n"})
         self.assertEqual(self.xito("check", "app.py").returncode, 0)
