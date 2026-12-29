@@ -63,7 +63,7 @@ app = Xito(
 app.run(host="127.0.0.1", port=8000)
 ```
 
-Build and start it:
+Only Codon can read Xito. In Python, `import xito` fails, so build the app to run it:
 
 ```bash
 xito build app.py    # the first time, this also downloads Codon
