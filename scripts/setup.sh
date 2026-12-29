@@ -2,7 +2,7 @@
 # Installs the pinned Codon release into .codon/ (nothing outside the project).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-VERSION=$(sed -n 's/^CODON = "\([0-9.]*\)".*/\1/p' xito/cli.py)
+VERSION=$(sed -n 's/^CODON = "\([0-9.]*\)".*/\1/p' xito_cli/__init__.py)
 case "$(uname -s)-$(uname -m)" in
   Darwin-arm64) build=darwin-arm64 ;;
   Linux-x86_64) build=linux-x86_64 ;;

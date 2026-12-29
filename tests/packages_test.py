@@ -8,7 +8,7 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from xito.cli import CODON
+from xito_cli import CODON
 
 
 class Packages(unittest.TestCase):
@@ -44,7 +44,7 @@ class Packages(unittest.TestCase):
         app, output = self.tmp / "app.py", self.tmp / "app"
         app.write_text(source)
         path = os.pathsep.join(map(str, [ROOT, *self.sites]))
-        built = subprocess.run([sys.executable, "-c", "from xito.cli import main; main()", "build", app, "-o", output],
+        built = subprocess.run([sys.executable, "-c", "from xito_cli import main; main()", "build", app, "-o", output],
                                env={**os.environ, "PYTHONPATH": path, "XDG_CACHE_HOME": str(self.tmp / "cache")},
                                capture_output=True, text=True)
         self.assertEqual(built.returncode, 0, built.stderr)
@@ -54,6 +54,12 @@ class Packages(unittest.TestCase):
         self.install("foo", "foo", {"foo/__init__.codon": "from .words import word\n",
                                     "foo/words.codon": "word = 'hello'\n"})
         self.assertEqual(self.build("import foo\nprint(foo.word)\n"), ("hello\n", ""))
+
+    def test_python_files_are_found_and_codon_files_win(self):
+        self.install("foo", "foo", {"foo/__init__.py": "from .both import word\nfrom .sub.words import other\n",
+                                    "foo/both.py": "word = 'python'\n", "foo/both.codon": "word = 'codon'\n",
+                                    "foo/sub/__init__.py": "", "foo/sub/words.py": "other = 'nested'\n"})
+        self.assertEqual(self.build("import foo\nprint(foo.word, foo.other)\n"), ("codon nested\n", ""))
 
     def test_bad_packages_are_skipped_with_a_warning(self):
         ran = self.tmp / "ran"

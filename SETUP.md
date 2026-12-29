@@ -63,7 +63,7 @@ app = Xito(
 app.run(host="127.0.0.1", port=8000)
 ```
 
-Build and start it:
+Only Codon can read Xito. In Python, `import xito` fails, so build the app to run it:
 
 ```bash
 xito build app.py    # the first time, this also downloads Codon
@@ -144,7 +144,7 @@ Not available yet: `Mount`, `HTTPEndpoint`, `url_for`, `exception_handlers`, `li
 xitosql = "xitosql"
 ```
 
-The module must be a directory of its own, and its name must not be that of Xito or a Codon module. The files an app imports from it need the `.codon` suffix, because Codon finds no other there. A package that does not fit is skipped with a warning.
+The module must be a directory of its own, and its name must not be that of Xito or a Codon module. Give the files an app imports from it the `.codon` suffix. `xito build` also finds `.py` files there, but uses the `.codon` file if both exist. A package that does not fit is skipped with a warning.
 
 ## Limits
 

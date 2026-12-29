@@ -93,7 +93,7 @@ class BareServer(unittest.TestCase):
 
 
 class Connections(unittest.TestCase):
-    """HTTP connection behaviour, against tests/server_fixture.codon."""
+    """HTTP connection behaviour, against tests/server_fixture.py."""
 
     @classmethod
     def setUpClass(cls):
@@ -363,6 +363,37 @@ class SmallApp(unittest.TestCase):
     def test_ctrl_c(self):
         self.proc.send_signal(signal.SIGINT)
         self.proc.wait(timeout=1)
+
+
+class Startup(unittest.TestCase):
+    """tests/startup_fixture.py"""
+
+    def test_hooks_run_in_order_in_every_worker(self):
+        for workers in (1, 3):
+            with self.subTest(workers):
+                port = free_port()
+                proc = start([ROOT / "build/startup_fixture", str(port), str(workers)], port)
+                self.addCleanup(stop, proc)
+                seen = set()
+                deadline = time.monotonic() + 10
+                while len(seen) < workers and time.monotonic() < deadline:
+                    with connect(port) as s, s.makefile("rb") as f:
+                        s.sendall(GET)
+                        pid, ready = read_response(f)[2].split(b" ", 1)
+                    self.assertEqual(ready, b"first second")
+                    seen.add(pid)
+                self.assertEqual(len(seen), workers)
+
+    def test_a_failure_stops_the_server(self):
+        for workers in ("1", "3"):
+            with self.subTest(workers):
+                port = free_port()
+                # Workers hold stderr open, so this also waits for them to end.
+                r = subprocess.run([ROOT / "build/startup_fixture", str(port), workers, "fail"],
+                                   capture_output=True, timeout=10)
+                self.assertEqual(r.returncode, 3)
+                self.assertIn(b"startup failed: ValueError: no database", r.stderr)
+                self.assertRaises(ConnectionRefusedError, connect, port)
 
 
 class TodoExample(unittest.TestCase):

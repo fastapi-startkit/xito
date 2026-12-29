@@ -6,7 +6,7 @@ from .loop import IOLoop
 from .parser import (parse, ParsedRequest, Headers, PARSED, NEED_MORE)
 from .sockets import (WOULD_BLOCK, EMFILE, ENFILE, listen_tcp, accept_nb, recv_nb,
                       send_nb, shutdown_write, close_fd, ignore_sigpipe)
-from .workers import cpu_count, inherited_sockets, supervise
+from .workers import STARTUP_FAILED, cpu_count, inherited_sockets, supervise
 from C import exit(i32) as _c_exit
 from C import time(cobj) -> int as _c_time
 from C import gmtime_r(cobj, cobj) -> cobj as _c_gmtime_r
@@ -20,6 +20,7 @@ LINGER_TIMEOUT = 2.0    # for a client still sending after an error
 _INITIAL_BUFFER: Literal[int] = 8192
 
 Handler = Callable[[ParsedRequest], Coroutine[bytes]]
+Startup = Callable[[], Coroutine[NoneType]]
 
 _REASONS = {
     100: "Continue", 101: "Switching Protocols", 102: "Processing", 103: "Early Hints",
@@ -319,14 +320,33 @@ class _Server:
                 self.connections[fd] = conn
                 self.io.create_task(self.connection(conn))
 
+    async def start(self, listener: int, startup: Startup):
+        try:
+            await startup()
+        except asyncio.CancelledError as e:  # not an Exception
+            _startup_failed(e.typename, str(e))
+        except Exception as e:
+            _startup_failed(e.typename, str(e))
+        await self.accept_forever(listener)
+
+def _startup_failed(error: str, message: str):
+    print(f"startup failed: {error}: {message}", file=sys.stderr, flush=True)
+    _c_exit(i32(STARTUP_FAILED))
+
+async def _no_startup() -> Coroutine[NoneType]:
+    pass
+
 async def _stop_with_supervisor(io: IOLoop, lifeline: int):
     await io.wait_readable(lifeline)
     _c_exit(i32(0))
 
-def serve(handler: Handler, host: str, port: int, workers: int = 1):
+def serve(handler: Handler, host: str, port: int, workers: int = 1,
+          startup: Startup = _no_startup):
     """Serves requests until the process is stopped.
 
     With several workers, each is a separate process; 0 means one per CPU core.
+    Each process runs `startup` before it accepts connections. If that fails,
+    the whole server stops.
     """
     if workers < 0:
         raise ValueError(f"invalid number of workers: {workers}")
@@ -336,7 +356,7 @@ def serve(handler: Handler, host: str, port: int, workers: int = 1):
         listener, lifeline = inherited.__val__()
         io = IOLoop()
         io.create_task(_stop_with_supervisor(io, lifeline))
-        io.run(_Server(io, handler).accept_forever(listener))
+        io.run(_Server(io, handler).start(listener, startup))
         return
     count = workers or cpu_count()
     listener = listen_tcp(host, port)
@@ -345,4 +365,4 @@ def serve(handler: Handler, host: str, port: int, workers: int = 1):
     if count > 1:
         supervise(listener, count)
     io = IOLoop()
-    io.run(_Server(io, handler).accept_forever(listener))
+    io.run(_Server(io, handler).start(listener, startup))

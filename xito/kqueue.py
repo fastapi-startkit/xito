@@ -1,4 +1,4 @@
-# Waits for socket events on macOS. See epoll.codon for the Linux version, which
+# Waits for socket events on macOS. See epoll.py for the Linux version, which
 # has the same interface.
 from internal.types.error import _errno
 from .sockets import EINTR, os_error
