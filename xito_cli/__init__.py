@@ -6,12 +6,15 @@ import platform
 import subprocess
 import sys
 import tempfile
-
-from .rewrite import App, BuildError, rewrite
+from importlib.metadata import entry_points
 
 CODON = "0.20.9"  # scripts/setup.sh reads this too
 BUILDS = {("Darwin", "arm64"): "darwin-arm64", ("Linux", "x86_64"): "linux-x86_64",
           ("Linux", "aarch64"): "linux-aarch64"}
+
+
+class BuildError(Exception):
+    """Stops a build. Its message is shown as it is."""
 
 
 def codon():
@@ -34,18 +37,21 @@ def codon():
     return home / "bin" / "codon"
 
 
+def link(library, name, source):
+    """Lets Codon import the .py files of the directory `source` as the package `name`."""
+    for file in source.resolve().rglob("*.py"):
+        # Codon finds only files with its own suffix in this directory.
+        target = library / name / file.relative_to(source.resolve()).with_suffix(".codon")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.symlink_to(file)
+
+
 def _library(tmp):
     """Fills and returns the one directory that Codon imports from. It shows Codon only
     Xito, not the Python packages installed next to it."""
     library = pathlib.Path(tmp, "lib")
     library.mkdir()
-    packages = pathlib.Path(__file__).resolve().parent.parent
-    for name, source in (("xito", packages / "xito"), ("xitoapi", packages / "xitoapi" / "compiled")):
-        for file in source.rglob("*.py"):
-            # Codon finds only files with its own suffix in this directory.
-            link = library / name / file.relative_to(source).with_suffix(".codon")
-            link.parent.mkdir(parents=True, exist_ok=True)
-            link.symlink_to(file)
+    link(library, "xito", pathlib.Path(__file__).resolve().parent.parent / "xito")
     for entry in os.environ.get("CODON_PATH", "").split(os.pathsep):
         for item in pathlib.Path(entry).resolve().iterdir() if entry and os.path.isdir(entry) else ():
             if not os.path.lexists(library / item.name):
@@ -65,22 +71,21 @@ def _compile(file, output, release, library, names=()):
 
 
 def build(file, output, release=True):
-    """Compiles an app and returns Codon's exit code."""
+    """Compiles an app and returns Codon's exit code.
+
+    An installed package can change the app first, with an entry point in the group
+    "xito.build". It is called with the app's file, a directory for its own files, and the
+    directory that Codon imports from. It returns None if the app does not concern it, else
+    the file to compile and pairs of a changed file and the name to show for it in errors."""
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp).resolve()
         library = _library(tmp)
-        app = App(file)
-        if not app.uses_xitoapi:
-            return _compile(file, output, release, library)
-        (library / "xito_build_required.codon").touch()
-        names = []
-        for path, source in rewrite(app).items():
-            copy = tmp / "app" / path.relative_to(app.root)
-            copy.parent.mkdir(parents=True, exist_ok=True)
-            copy.write_bytes(source.encode())
-            names.append((copy, app.modules[path].name))
-        return _compile(tmp / "app" / app.file.name, output, release, library, names)
+        for plugin in entry_points(group="xito.build"):
+            changed = plugin.load()(file, tmp, library)
+            if changed:
+                return _compile(changed[0], output, release, library, changed[1])
+        return _compile(file, output, release, library)
 
 
 def main():
@@ -102,7 +107,7 @@ def main():
         output = args.output or pathlib.Path("build") / args.file.stem
         code = build(args.file, output)
     except BuildError as error:
-        sys.exit(f"{error}")
+        sys.exit(str(error))
     except (OSError, subprocess.CalledProcessError) as error:
         sys.exit(f"xito: {error}")
     if code == 0:

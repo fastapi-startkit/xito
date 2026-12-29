@@ -5,7 +5,7 @@ description = "An async web framework with Starlette's API, compiled to a native
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-keywords = ["codon", "web", "framework", "async", "http", "server", "starlette", "fastapi"]
+keywords = ["codon", "web", "framework", "async", "http", "server", "starlette"]
 authors = [{ name = "Bedram Tamang" }]
 requires-python = ">=3.10"
 classifiers = [
@@ -16,9 +16,6 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Topic :: Internet :: WWW/HTTP :: HTTP Servers",
 ]
-
-[project.optional-dependencies]
-dev = ["fastapi==0.170.2", "pydantic==2.14.4", "uvicorn==0.58.0"]
 
 [project.urls]
 Homepage = "https://fastapi-startkit.github.io/docs/xito"
@@ -34,4 +31,4 @@ build-backend = "uv_build"
 
 [tool.uv.build-backend]
 module-root = ""
-module-name = ["xito", "xito_cli", "xitoapi"]
+module-name = ["xito", "xito_cli"]

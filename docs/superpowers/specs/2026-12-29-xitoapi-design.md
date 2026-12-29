@@ -2,8 +2,6 @@
 
 XitoAPI is FastAPI's API on top of Xito, compiled to a native binary with Codon. During development, the same app runs on CPython with Uvicorn.
 
-The first version has been built. [Its plan](../plans/2026-12-29-xitoapi.md) lists where it differs from this design, including file names: all sources are now `.py` files.
-
 This is a design only. Text marked **Proposal** has not been decided and needs approval. Everything else is a decision already made or a finding from the feasibility check, which ran a throwaway prototype on Codon 0.20.9 and unmodified Xito, on macOS, or of later experiments on the same setup. Questions still open are listed at the end.
 
 ## Intent

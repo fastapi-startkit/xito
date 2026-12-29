@@ -16,8 +16,6 @@
 
 Xito (छिटो) means "fast" in Nepali. It is an async web framework with the API of [Starlette](https://www.starlette.io/), compiled to a native binary with [Codon](https://docs.exaloop.io/). It includes its own HTTP/1.1 server.
 
-The package also has XitoAPI, which adds the API of [FastAPI](https://fastapi.tiangolo.com/): typed requests and responses, and `Depends`. The same `app.py` runs on Python during development and compiles to a binary for release.
-
 In our load test on Linux, using one core each, Xito served 3.5 to 3.9 times as many requests per second as Starlette on Uvicorn, and 91 to 105% as many as Axum (Rust).
 
 ## Official Documentation
