@@ -456,6 +456,18 @@ class Workers(unittest.TestCase):
         self.launch(1)
         self.assertEqual(self.pids(20), {self.proc.pid})
 
+    def test_handlers_can_wait_on_their_own_sockets(self):
+        for workers in (1, 3):
+            with self.subTest(workers=workers):
+                self.launch(workers)
+                conns = [connect(self.port) for _ in range(50)]
+                for c in conns:
+                    c.sendall(b"GET /own-socket HTTP/1.1\r\nHost: x\r\n\r\n")
+                for c in conns:
+                    with c, c.makefile("rb") as f:
+                        status, _, body = read_response(f)
+                        self.assertEqual((status, body.split()[1:]), (200, [b"hi"]))
+
     def test_crashed_worker_is_replaced(self):
         self.launch(2)
         before = set()

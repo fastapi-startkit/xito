@@ -1,7 +1,7 @@
 import asyncio
 from time import time
 from C import GC_gcollect()
-from ..xito.loop import IOLoop
+from ..xito.loop import IOLoop, running_loop
 from ..xito.sockets import WOULD_BLOCK, recv_nb, send_nb, close_fd, socket_pair
 
 async def read_some(io: IOLoop, fd: int):
@@ -144,6 +144,37 @@ async def test_gc(io: IOLoop):
     for p in pairs:
         close_fd(p[0]); close_fd(p[1])
 
+async def deep_in_a_task(fd: int):
+    return await read_some(running_loop(), fd)
+
+async def test_running_loop(io: IOLoop):
+    a, b = socket_pair()
+    t = io.create_task(deep_in_a_task(a))
+    await asyncio.sleep(0.01)
+    send_nb(b, b"hi"._ptr, 2)
+    assert (await t) == "hi"
+    close_fd(a); close_fd(b)
+
+async def fail():
+    raise ValueError("stop")
+
+def has_running_loop() -> bool:
+    try:
+        running_loop()
+        return True
+    except RuntimeError:
+        return False
+
+def test_no_running_loop_outside_run():
+    io = IOLoop()
+    assert not has_running_loop()
+    try:
+        io.run(fail())
+        assert False
+    except ValueError:
+        pass
+    assert not has_running_loop()
+
 async def main(io: IOLoop):
     await test_read_wakes(io)
     await test_timer_while_idle(io)
@@ -152,7 +183,10 @@ async def main(io: IOLoop):
     await test_read_and_write_on_one_socket(io)
     await test_closed_peer_wakes_both(io)
     await test_gc(io)
+    await test_running_loop(io)
     print("loop_test ok")
 
+test_no_running_loop_outside_run()
 io = IOLoop()
 io.run(main(io))
+assert not has_running_loop()
