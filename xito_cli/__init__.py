@@ -1,5 +1,6 @@
 """The `xito` command, which Python runs. Codon compiles the packages next to it."""
 import argparse
+import importlib.util
 import os
 import pathlib
 import platform
@@ -37,21 +38,62 @@ def codon():
     return home / "bin" / "codon"
 
 
+def _problem(name, stdlib):
+    """Returns why Codon cannot be shown this module, or None."""
+    if not name.isidentifier():
+        return f"'{name}' is not the name of a top-level module"
+    if name == "xito" or (stdlib / name).exists() or (stdlib / f"{name}.codon").exists():
+        return f"its module '{name}' would hide the one in Xito or Codon"
+    try:
+        spec = importlib.util.find_spec(name)
+    except ValueError:  # such as __main__
+        spec = None
+    if spec is None:
+        return f"its module '{name}' is not installed"
+    if spec.submodule_search_locations is None:
+        return f"its module '{name}' is a file, not a directory"
+    if len(spec.submodule_search_locations) != 1:
+        return f"its module '{name}' is in more than one directory"
+
+
+def packages(stdlib):
+    """Returns the directory of each installed package made for Xito, by module name.
+
+    Skips those it cannot use, because the app may not need them.
+    """
+    found = {}
+    for entry in entry_points(group="xito.packages"):
+        name = entry.value.partition(":")[0].strip()
+        if problem := _problem(name, stdlib):
+            print(f"xito: skipped the package {entry.dist.name}: {problem}", file=sys.stderr)
+        else:
+            found[name] = importlib.util.find_spec(name).submodule_search_locations[0]
+    return found
+
+
 def link(library, name, source):
-    """Lets Codon import the .py files of the directory `source` as the package `name`."""
-    for file in source.resolve().rglob("*.py"):
-        # Codon finds only files with its own suffix in this directory.
-        target = library / name / file.relative_to(source.resolve()).with_suffix(".codon")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.symlink_to(file)
+    """Lets Codon import the files of the directory `source` as the package `name`."""
+    source = pathlib.Path(source).resolve()
+    for file in source.rglob("*"):
+        target = library / name / file.relative_to(source)
+        if file.suffix == ".py":
+            # Codon finds only files with its own suffix in this directory.
+            target = target.with_suffix(".codon")
+            if file.with_suffix(".codon").exists():
+                continue
+        if file.is_file():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.symlink_to(file)
 
 
 def _library(tmp):
-    """Fills and returns the one directory that Codon imports from. It shows Codon only
-    Xito, not the Python packages installed next to it."""
+    """Fills and returns the one directory that Codon imports from. It shows Codon only Xito
+    and the packages made for it, not the Python packages installed next to them."""
     library = pathlib.Path(tmp, "lib")
     library.mkdir()
     link(library, "xito", pathlib.Path(__file__).resolve().parent.parent / "xito")
+    for name, directory in packages(codon().parent.parent / "lib" / "codon" / "stdlib").items():
+        link(library, name, directory)
     for entry in os.environ.get("CODON_PATH", "").split(os.pathsep):
         for item in pathlib.Path(entry).resolve().iterdir() if entry and os.path.isdir(entry) else ():
             if not os.path.lexists(library / item.name):
