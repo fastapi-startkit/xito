@@ -1,5 +1,7 @@
 """The `xito` command. Python runs this file; the rest of the package is compiled by Codon."""
 import argparse
+import importlib.metadata
+import importlib.util
 import os
 import pathlib
 import platform
@@ -35,8 +37,11 @@ def codon():
 def build(file, output):
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
-        # Show Codon only Xito, not the Python packages installed next to it.
+        # Show Codon only Xito and the packages made for it, not the Python
+        # packages installed next to them.
         os.symlink(pathlib.Path(__file__).resolve().parent, f"{tmp}/xito")
+        for name in sorted({entry.value for entry in importlib.metadata.entry_points(group="xito.packages")}):
+            os.symlink(importlib.util.find_spec(name).submodule_search_locations[0], f"{tmp}/{name}")
         path = os.pathsep.join(filter(None, [tmp, os.environ.get("CODON_PATH")]))
         return subprocess.run([codon(), "build", "-release", "-o", output, file],
                               env={**os.environ, "CODON_PATH": path}).returncode
