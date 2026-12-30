@@ -89,5 +89,10 @@ class Xito:
                 print(f"shutdown failed: {e.typename}: {e}", file=sys.stderr, flush=True)
 
     def run(self, host: str = "127.0.0.1", port: int = 8000, workers: int = 1):
-        """Serves until stopped. `workers=0` runs one process per CPU core."""
+        """Serves until stopped. `workers=0` runs one process per CPU core.
+
+        On SIGINT or SIGTERM, requests get 5 seconds to finish and then each worker
+        runs `on_shutdown`, unless its `on_startup` had not finished. A worker exits
+        after 10 seconds in all, or at once on a second signal.
+        """
         serve(self._serve, host, port, workers, self._startup, self._shutdown)

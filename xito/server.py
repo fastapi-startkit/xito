@@ -5,7 +5,8 @@ import asyncio
 from .loop import IOLoop
 from .parser import (parse, ParsedRequest, Headers, PARSED, NEED_MORE)
 from .sockets import (WOULD_BLOCK, EMFILE, ENFILE, listen_tcp, accept_nb, recv_nb,
-                      send_nb, shutdown_write, close_fd, ignore_sigpipe, watch_stop_signals)
+                      send_nb, shutdown_write, close_fd, ignore_sigpipe)
+from .signals import serving, watch_for_stop
 from .workers import STARTUP_FAILED, cpu_count, inherited_sockets, supervise
 from C import exit(i32) as _c_exit
 from C import time(cobj) -> int as _c_time
@@ -16,7 +17,7 @@ REQUEST_TIMEOUT = 10.0  # from a request's first byte to its last
 IDLE_TIMEOUT = 5.0      # between requests
 WRITE_TIMEOUT = 30.0    # without the client accepting any data
 LINGER_TIMEOUT = 2.0    # for a client still sending after an error
-DRAIN_TIMEOUT = 5.0     # for in-flight requests to finish during shutdown
+DRAIN_TIMEOUT = 5.0     # for requests to finish during shutdown; see also SHUTDOWN_TIMEOUT
 
 _INITIAL_BUFFER: Literal[int] = 8192
 
@@ -139,11 +140,15 @@ class _Connection:
     fd: int
     deadline: float  # 0 while a handler runs
     expired: bool
+    request: Optional[ParsedRequest]  # from its arrival until its response is sent
+    rejecting: bool
 
     def __init__(self, fd: int):
         self.fd = fd
         self.deadline = time() + IDLE_TIMEOUT
         self.expired = False
+        self.request = None
+        self.rejecting = False
 
 class _Server:
     io: IOLoop
@@ -160,6 +165,7 @@ class _Server:
         self.listener = -1
 
     def stop(self):
+        """Stops accepting, and closes connections that have nothing to finish."""
         if self.stopping:
             return
         self.stopping = True
@@ -169,7 +175,9 @@ class _Server:
             self.io.forget(fd)
             close_fd(fd)
         for conn in self.connections.values():
-            if conn.deadline > 0.0:
+            if conn.request is not None:
+                conn.request.__val__().keep_alive = False
+            elif not conn.rejecting:
                 conn.expired = True
                 self.io.forget(conn.fd)
 
@@ -196,6 +204,7 @@ class _Server:
         discard input until the client closes or time runs out.
         """
         conn.expired = False
+        conn.rejecting = True
         if not await self.send(conn, error_response(status)):
             return
         shutdown_write(conn.fd)
@@ -231,6 +240,9 @@ class _Server:
                 if result.status == PARSED:
                     conn.deadline = 0.0
                     request = result.request.__val__()
+                    if self.stopping:
+                        request.keep_alive = False
+                    conn.request = request
                     response = b""
                     try:
                         response = await self.handler(request)
@@ -240,6 +252,7 @@ class _Server:
                         response = self.failed(request, e.typename, str(e))
                     if not await self.send(conn, response) or not request.keep_alive or self.stopping:
                         return
+                    conn.request = None
                     start += result.consumed
                     if start == end:
                         start = 0
@@ -325,27 +338,23 @@ class _Server:
 
     async def accept_forever(self, listener: int):
         self.listener = listener
-        sweep = self.io.create_task(self.sweep())
-        try:
-            while not self.stopping:
-                fd = WOULD_BLOCK
-                try:
-                    fd = accept_nb(listener)
-                except OSError as e:
-                    if self.stopping:
-                        break
-                    if e.errno != EMFILE and e.errno != ENFILE:
-                        print(f"accept failed: {e}", file=sys.stderr)
-                    await asyncio.sleep(0.1)  # give connections a chance to close
-                    continue
-                if fd == WOULD_BLOCK:
-                    await self.io.wait_readable(listener)
-                else:
-                    conn = _Connection(fd)
-                    self.connections[fd] = conn
-                    self.io.create_task(self.connection(conn))
-        finally:
-            sweep.cancel()
+        while not self.stopping:
+            fd = WOULD_BLOCK
+            try:
+                fd = accept_nb(listener)
+            except OSError as e:
+                if self.stopping:
+                    break
+                if e.errno != EMFILE and e.errno != ENFILE:
+                    print(f"accept failed: {e}", file=sys.stderr)
+                await asyncio.sleep(0.1)  # give connections a chance to close
+                continue
+            if fd == WOULD_BLOCK:
+                await self.io.wait_readable(listener)
+            else:
+                conn = _Connection(fd)
+                self.connections[fd] = conn
+                self.io.create_task(self.connection(conn))
 
     async def drain(self):
         deadline = time() + DRAIN_TIMEOUT
@@ -359,11 +368,11 @@ class _Server:
             _startup_failed(e.typename, str(e))
         except Exception as e:
             _startup_failed(e.typename, str(e))
-        if not self.stopping:
-            await self.accept_forever(listener)
-        else:
-            close_fd(listener)
+        serving()
+        sweep = self.io.create_task(self.sweep())
+        await self.accept_forever(listener)
         await self.drain()
+        sweep.cancel()
         try:
             await shutdown()
         except asyncio.CancelledError as e:  # not an Exception
@@ -390,30 +399,30 @@ def serve(handler: Handler, host: str, port: int, workers: int = 1,
     """Serves requests until the process is stopped.
 
     With several workers, each is a separate process; 0 means one per CPU core.
-    Each process runs `startup` before it accepts connections, and `shutdown`
-    when stopping. If `startup` fails, the whole server stops.
+    Each process runs `startup` before it accepts connections. If that fails,
+    the whole server stops.
+
+    SIGINT and SIGTERM stop the server: it gives requests DRAIN_TIMEOUT to finish,
+    then runs `shutdown`, even if some did not. After SHUTDOWN_TIMEOUT in all, or
+    on a second signal, it exits without waiting any longer. A process that is
+    stopped before `startup` finishes exits at once and does not run `shutdown`.
     """
     if workers < 0:
         raise ValueError(f"invalid number of workers: {workers}")
     ignore_sigpipe()
+    lifeline = -1
     inherited = inherited_sockets()
     if inherited is not None:
         listener, lifeline = inherited.__val__()
-        sig_fd = watch_stop_signals()
-        io = IOLoop()
-        server = _Server(io, handler)
-        io.create_task(_stop_on_fd(io, lifeline, server))
-        io.create_task(_stop_on_fd(io, sig_fd, server))
-        io.run(server.start(listener, startup, shutdown))
-        return
-    count = workers or cpu_count()
-    listener = listen_tcp(host, port)
-    print(f"Listening on http://{host}:{port}" + (f" with {count} workers" if count > 1 else ""),
-          flush=True)
-    if count > 1:
-        supervise(listener, count)
-    sig_fd = watch_stop_signals()
+    else:
+        count = workers or cpu_count()
+        listener = listen_tcp(host, port)
+        print(f"Listening on http://{host}:{port}" + (f" with {count} workers" if count > 1 else ""),
+              flush=True)
+        if count > 1:
+            supervise(listener, count)
+    stop_fd = watch_for_stop(lifeline)
     io = IOLoop()
     server = _Server(io, handler)
-    io.create_task(_stop_on_fd(io, sig_fd, server))
+    io.create_task(_stop_on_fd(io, stop_fd, server))
     io.run(server.start(listener, startup, shutdown))
