@@ -475,6 +475,13 @@ class Shutdown(unittest.TestCase):
         """With one worker and with several. They run side by side, because many of these tests wait."""
         return [Server(self, workers, mode) for workers in (1, 3)]
 
+    def assert_gone(self, pids):
+        # Killed processes stay visible until the system has reaped them.
+        deadline = time.monotonic() + 1
+        while any(map(alive, pids)):
+            self.assertLess(time.monotonic(), deadline, "workers are still running")
+            time.sleep(0.01)
+
     def test_hooks_run_in_order(self):
         for sig in (signal.SIGINT, signal.SIGTERM):
             for server in self.servers():
@@ -558,7 +565,7 @@ class Shutdown(unittest.TestCase):
                     self.assertGreater(seconds, 9)
                     self.assertLess(seconds, 10.9)  # workers end themselves; they are not killed
                     self.assertIn("shutdown took too long; exiting", errors)
-                    self.assertFalse(any(map(alive, server.entries())))
+                    self.assert_gone(server.entries())
 
     def test_worker_that_cannot_stop_is_killed(self):
         server = Server(self, 2)
@@ -589,7 +596,7 @@ class Shutdown(unittest.TestCase):
                         status, seconds, _ = server.finish(5)
                         self.assertEqual(status, 128 + sig)
                         self.assertLess(seconds, 1)
-                        self.assertFalse(any(map(alive, pids)))
+                        self.assert_gone(pids)
 
     def test_signal_during_startup_exits_without_hooks(self):
         for mode in ("startup-waits", "startup-blocks"):
