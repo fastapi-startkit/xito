@@ -1,6 +1,6 @@
 [project]
 name = "xito"
-version = "0.2.0"
+version = "0.3.0"
 description = "An async web framework with Starlette's API, compiled to a native binary with Codon."
 readme = "README.md"
 license = "MIT"

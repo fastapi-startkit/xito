@@ -7,4 +7,4 @@ from .responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectRe
 from .routing import Route
 
 # Changed by release.sh
-__version__ = "0.2.0"
+__version__ = "0.3.0"
