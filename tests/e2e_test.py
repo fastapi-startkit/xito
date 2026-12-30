@@ -7,6 +7,7 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -394,6 +395,238 @@ class Startup(unittest.TestCase):
                 self.assertEqual(r.returncode, 3)
                 self.assertIn(b"startup failed: ValueError: no database", r.stderr)
                 self.assertRaises(ConnectionRefusedError, connect, port)
+
+
+class Server:
+    """tests/shutdown_fixture.py"""
+
+    def __init__(self, test, workers, mode=""):
+        self.test = test
+        self.workers = workers
+        self.port = free_port()
+        directory = tempfile.TemporaryDirectory()
+        test.addCleanup(directory.cleanup)
+        self.log = pathlib.Path(directory.name) / "shutdown.log"
+        self.proc = start([ROOT / "build/shutdown_fixture", str(self.port), str(workers), str(self.log), mode],
+                          self.port)
+        test.addCleanup(self.kill)
+
+    def kill(self):
+        for pid in self.entries():
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        stop(self.proc)
+
+    def entries(self):
+        """What each process has logged."""
+        found = {}
+        for line in self.log.read_text().splitlines() if self.log.exists() else ():
+            pid, name = line.split(" ", 1)
+            found.setdefault(int(pid), []).append(name)
+        return found
+
+    def wait_for_entry(self, name, processes=1):
+        deadline = time.monotonic() + 8
+        while sum(name in names for names in self.entries().values()) < processes:
+            self.test.assertLess(time.monotonic(), deadline, f"{name!r} was not logged")
+            time.sleep(0.02)
+
+    def pids(self):
+        """The processes that serve, once all of them do."""
+        seen = set()
+        deadline = time.monotonic() + 10
+        while len(seen) < self.workers and time.monotonic() < deadline:
+            seen.add(int(self.request("/")[2]))
+        self.test.assertEqual(len(seen), self.workers)
+        return seen
+
+    def send(self, path):
+        s = connect(self.port, timeout=20)
+        self.test.addCleanup(s.close)
+        s.sendall(b"GET %s HTTP/1.1\r\nHost: x\r\n\r\n" % path.encode())
+        return s
+
+    def request(self, path):
+        with self.send(path) as s, s.makefile("rb") as f:
+            return read_response(f)
+
+    def signal(self, sig=signal.SIGTERM):
+        self.proc.send_signal(sig)
+        self.signalled = time.monotonic()
+
+    def finish(self, timeout):
+        """Returns (exit status, seconds since the signal, stderr)."""
+        _, errors = self.proc.communicate(timeout=timeout)
+        return self.proc.returncode, time.monotonic() - self.signalled, errors.decode()
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+class Shutdown(unittest.TestCase):
+    def servers(self, mode=""):
+        """With one worker and with several. They run side by side, because many of these tests wait."""
+        return [Server(self, workers, mode) for workers in (1, 3)]
+
+    def assert_gone(self, pids):
+        # Killed processes stay visible until the system has reaped them.
+        deadline = time.monotonic() + 1
+        while any(map(alive, pids)):
+            self.assertLess(time.monotonic(), deadline, "workers are still running")
+            time.sleep(0.01)
+
+    def test_hooks_run_in_order(self):
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            for server in self.servers():
+                with self.subTest(sig=sig.name, workers=server.workers):
+                    pids = server.pids()
+                    server.signal(sig)
+                    self.assertEqual(server.finish(5)[0], 0)
+                    self.assertEqual(server.entries(), {pid: ["first", "second"] for pid in pids})
+
+    def test_remaining_hooks_run_after_a_failure(self):
+        for server in self.servers("hook-fails"):
+            with self.subTest(workers=server.workers):
+                pids = server.pids()
+                server.signal()
+                status, _, errors = server.finish(5)
+                self.assertEqual(status, 0)
+                self.assertEqual(errors.count("shutdown failed: ValueError: cleanup failed"), server.workers)
+                self.assertEqual(server.entries(), {pid: ["second"] for pid in pids})
+
+    def test_request_in_progress_finishes(self):
+        for server in self.servers():
+            with self.subTest(workers=server.workers):
+                server.pids()
+                s = server.send("/wait/1.0")
+                server.wait_for_entry("request")
+                server.signal()
+                with s.makefile("rb") as f:
+                    status, headers, body = read_response(f)
+                    self.assertEqual((status, headers.get("connection"), body), (200, "close", b"done"))
+                    self.assertEqual(f.read(), b"")
+                self.assertRaises(ConnectionRefusedError, connect, server.port)
+                status, seconds, _ = server.finish(5)
+                self.assertEqual(status, 0)
+                self.assertLess(seconds, 3)
+                self.assertIn(["request", "first", "second"], server.entries().values())
+
+    def test_slow_reader_gets_the_whole_response(self):
+        for server in self.servers():
+            with self.subTest(workers=server.workers):
+                server.pids()
+                s = server.send("/big")
+                with s.makefile("rb") as f:
+                    start_of_response = f.read(1000)
+                    time.sleep(0.2)  # the server now waits for this client to read
+                    server.signal()
+                    time.sleep(1)
+                    response = start_of_response + f.read()
+                self.assertEqual(response.split(b"\r\n\r\n", 1)[1], b"0123456789" * 3000000)
+                self.assertEqual(server.finish(5)[0], 0)
+
+    def test_hooks_run_even_if_a_request_takes_too_long(self):
+        servers = self.servers()
+        clients = []
+        for server in servers:
+            server.pids()
+            clients.append(server.send("/wait/60"))
+            server.wait_for_entry("request")
+            server.signal()
+        for server, s in zip(servers, clients):
+            with self.subTest(workers=server.workers):
+                status, seconds, _ = server.finish(9)
+                self.assertEqual(status, 0)
+                self.assertGreater(seconds, 4.5)
+                self.assertLess(seconds, 7)
+                self.assertIn(["request", "first", "second"], server.entries().values())
+                self.assertEqual(s.recv(100), b"")
+
+    def test_time_limit(self):
+        for mode, path, entry in (("hook-hangs", None, "hanging"), ("", "/block", "request")):
+            servers = self.servers(mode)
+            for server in servers:
+                server.pids()
+                if path:
+                    server.send(path)
+                    server.wait_for_entry(entry)
+                server.signal()
+            for server in servers:
+                with self.subTest(entry=entry, workers=server.workers):
+                    status, seconds, errors = server.finish(15)
+                    self.assertEqual(status, 1)
+                    self.assertGreater(seconds, 9)
+                    self.assertLess(seconds, 10.9)  # workers end themselves; they are not killed
+                    self.assertIn("shutdown took too long; exiting", errors)
+                    self.assert_gone(server.entries())
+
+    def test_worker_that_cannot_stop_is_killed(self):
+        server = Server(self, 2)
+        frozen = min(server.pids())
+        os.kill(frozen, signal.SIGSTOP)
+        self.addCleanup(lambda: alive(frozen) and os.kill(frozen, signal.SIGKILL))
+        server.signal()
+        status, seconds, errors = server.finish(15)
+        self.assertEqual(status, 1)
+        self.assertGreater(seconds, 10)
+        self.assertIn("workers did not stop in time; killed them", errors)
+
+    def test_second_signal_exits_at_once(self):
+        for mode, path, entry in (("hook-hangs", None, "hanging"), ("", "/block", "request")):
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                for server in self.servers(mode):
+                    with self.subTest(entry=entry, sig=sig.name, workers=server.workers):
+                        pids = server.pids()
+                        if path:
+                            server.send(path)
+                            server.wait_for_entry(entry)
+                        server.signal(sig)
+                        if not path:
+                            server.wait_for_entry(entry, server.workers)
+                        time.sleep(0.3)
+                        self.assertIsNone(server.proc.poll())
+                        server.signal(sig)
+                        status, seconds, _ = server.finish(5)
+                        self.assertEqual(status, 128 + sig)
+                        self.assertLess(seconds, 1)
+                        self.assert_gone(pids)
+
+    def test_signal_during_startup_exits_without_hooks(self):
+        for mode in ("startup-waits", "startup-blocks"):
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                for server in self.servers(mode):
+                    with self.subTest(mode=mode, sig=sig.name, workers=server.workers):
+                        server.wait_for_entry("starting", server.workers)
+                        server.signal(sig)
+                        status, seconds, _ = server.finish(5)
+                        self.assertEqual(status, 0)
+                        self.assertLess(seconds, 1)
+                        self.assertEqual(list(server.entries().values()), [["starting"]] * server.workers)
+
+    def test_workers_stop_without_the_main_process(self):
+        hanging = Server(self, 2, "hook-hangs")
+        blocked = Server(self, 2)
+        starting = Server(self, 2, "startup-blocks")
+        pids = hanging.pids() | blocked.pids()
+        starting.wait_for_entry("starting", 2)
+        blocked.send("/block")
+        blocked.wait_for_entry("request")
+        for server in (hanging, blocked, starting):
+            server.signal(signal.SIGKILL)
+        time.sleep(1)
+        self.assertFalse(any(map(alive, starting.entries())))
+        deadline = time.monotonic() + 11
+        while any(map(alive, pids)):
+            self.assertLess(time.monotonic(), deadline, "workers outlived the main process")
+            time.sleep(0.05)
+        hanging.wait_for_entry("hanging", 2)
 
 
 class TodoExample(unittest.TestCase):

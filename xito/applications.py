@@ -1,3 +1,4 @@
+import sys
 from asyncio import CancelledError
 from .exceptions import HTTPException
 from .middleware import CallNext, Dispatch, Middleware
@@ -24,6 +25,7 @@ class Xito:
     router: Router
     user_middleware: List[Middleware]
     on_startup: List[Callable[[], Coroutine[NoneType]]]
+    on_shutdown: List[Callable[[], Coroutine[NoneType]]]
     _app: CallNext
 
     def __init__(self, debug: bool = False, routes: Optional[List[Route]] = None,
@@ -34,6 +36,7 @@ class Xito:
         if middleware is not None:
             self.user_middleware.extend(middleware.__val__())
         self.on_startup = []
+        self.on_shutdown = []
         self._build()
 
     def _build(self):
@@ -76,6 +79,20 @@ class Xito:
         for hook in self.on_startup:
             await hook()
 
+    async def _shutdown(self) -> Coroutine[NoneType]:
+        for hook in self.on_shutdown:
+            try:
+                await hook()
+            except CancelledError as e:
+                print(f"shutdown failed: {e.typename}: {e}", file=sys.stderr, flush=True)
+            except Exception as e:
+                print(f"shutdown failed: {e.typename}: {e}", file=sys.stderr, flush=True)
+
     def run(self, host: str = "127.0.0.1", port: int = 8000, workers: int = 1):
-        """Serves until stopped. `workers=0` runs one process per CPU core."""
-        serve(self._serve, host, port, workers, self._startup)
+        """Serves until stopped. `workers=0` runs one process per CPU core.
+
+        On SIGINT or SIGTERM, requests get 5 seconds to finish and then each worker
+        runs `on_shutdown`, unless its `on_startup` had not finished. A worker exits
+        after 10 seconds in all, or at once on a second signal.
+        """
+        serve(self._serve, host, port, workers, self._startup, self._shutdown)
